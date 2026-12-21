@@ -1,22 +1,70 @@
 # polyrepo-map
 
+[![CI](https://github.com/ghk0409/polyrepo-map/actions/workflows/ci.yml/badge.svg)](https://github.com/ghk0409/polyrepo-map/actions/workflows/ci.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
+![Dependencies: Zero](https://img.shields.io/badge/dependencies-zero%20(stdlib)-brightgreen)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+
 **Zero-LLM, zero-dependency cross-repo system map & contract index generator for AI coding agents.**
 
 [한국어 README](README.ko.md)
 
-When you manage multiple interconnected repositories (microservices, BFF frontends, async workers, GitOps infra), AI coding agents (Claude Code, Codex, Antigravity, Cursor) waste thousands of tokens re-scanning sibling repositories every session—and still miss runtime seams that static AST parsers cannot follow.
+When you work across multiple interconnected repositories (microservices, BFF frontends, async workers, GitOps infra), AI coding agents (Claude Code, Codex, Antigravity, Cursor) burn thousands of tokens re-scanning sibling repos every session—and still miss runtime seams that static AST parsers cannot follow.
 
 `polyrepo-map` scans your local workspace in seconds with **$0 LLM token cost** and outputs a **2-tier Markdown map** built specifically for AI agents and engineers:
 
-1. **`SYSTEM_MAP.md`** (~80–120 lines) — Auto-generated Mermaid topology + Quick Router + active service table. Cheap enough to read at the start of every session.
-2. **`index/*.md`** — Detailed contract indices queried on-demand via `rg` / `grep`:
-   - `index/services.md` — Repo inventory, branches, languages, ports, datastores, entry docs (`AGENTS.md`, `CLAUDE.md`, `README.md`)
-   - `index/http-contracts.md` — OpenAPI 3.x specs, Protobuf/gRPC services, backend route prefixes, Next.js BFF proxies, internal hosts & env URL keys
-   - `index/db-tables.md` — Shared SQL/ORM table matrix (DDL/Schema owner, Write repos, Read repos) + migration directories
-   - `index/event-contracts.md` — Declarative outbox/event rules + auto-detected NestJS / Kafka / RabbitMQ / BullMQ topics & queues
-   - `index/infra-deployments.md` — Central GitOps repo (Kubernetes / Flux / Caddy) reverse-mapped to service repos
-   - `index/packages.md` — Scoped `@org/*` npm matrices, Python wheels, Rust workspace crates, Go `replace`
+1. **`SYSTEM_MAP.md`** (~60–100 lines) — Auto-generated Mermaid topology + Quick Router + active service table. Cheap enough to read at the start of every session.
+2. **`index/*.md`** — Detailed contract indices queried on-demand via `rg` / `grep`.
 3. **`flows/*.md`** — Short (15–35 line) cross-repo flow notes distilled across sessions so agents never re-investigate the same end-to-end flow twice.
+
+---
+
+## What It Generates (Live Preview)
+
+Running `polyrepo-map build` on [`examples/acme-commerce/`](examples/acme-commerce/_system-map/SYSTEM_MAP.md) (NestJS + Spring Boot + BullMQ Worker + Next.js BFF + Prisma + Kafka + Protobuf + K8s/Caddy GitOps) produces this **automatically—with zero LLM calls**:
+
+```mermaid
+flowchart LR
+    subgraph N_backend["Backend Services"]
+        N_billing_spring["billing-spring"]
+        N_notifications_worker["notifications-worker"]
+        N_orders_nestjs["orders-nestjs"]
+    end
+    subgraph N_frontend["Frontend"]
+        N_storefront_web["storefront-web"]
+    end
+    subgraph N_infra["Platform GitOps"]
+        N_platform_infra["platform-infra"]
+    end
+    N_billing_spring -->|"Kafka"| N_orders_nestjs
+    N_orders_nestjs -->|"Kafka"| N_billing_spring
+    N_orders_nestjs -->|"BullMQ"| N_notifications_worker
+    N_platform_infra -.->|"GitOps deploy"| N_billing_spring
+    N_platform_infra -.->|"GitOps deploy"| N_orders_nestjs
+    N_storefront_web -->|"HTTP / BFF"| N_orders_nestjs
+```
+
+<details>
+<summary><strong>Sample generated tables (Quick Router, Cross-Framework Kafka/BullMQ, Shared DB, GitOps)</strong></summary>
+
+**Quick Router (`SYSTEM_MAP.md`)**
+
+| Task | Start Here |
+|---|---|
+| **HTTP / OpenAPI / gRPC & Frontend API Impact** | `index/http-contracts.md` (OpenAPI 1, gRPC 1, FE 1) |
+| **Shared DB Tables & Migration Ownership** | `index/db-tables.md` (1 shared table: `commerce_orders` — Prisma ↔ JPA) |
+| **Async Events, Outbox & Message Brokers** | `index/event-contracts.md` (3 matched topics/queues) |
+| **GitOps, Caddy & K8s Deployments** | `index/infra-deployments.md` |
+
+**Cross-Framework Broker Matching (`index/event-contracts.md`)**
+
+| Broker | Topic / Queue | Producers | Consumers | Status |
+|---|---|---|---|---|
+| Kafka | `order.created` | `orders-nestjs/src/orders.controller.ts` | `billing-spring/.../BillingController.java` | Matched |
+| Kafka | `billing.settled` | `billing-spring/.../BillingController.java` | `orders-nestjs/src/orders.controller.ts` | Matched |
+| BullMQ | `order-emails` | `orders-nestjs/src/orders.controller.ts` | `notifications-worker/src/email.worker.ts` | Matched |
+
+</details>
 
 ---
 
@@ -27,7 +75,46 @@ When you manage multiple interconnected repositories (microservices, BFF fronten
 | AST Knowledge Graph | Graphify, CodeGraph | Deep call graphs inside a large single repo | Cannot follow HTTP/BFF proxies, shared DB tables, DB outbox, Kafka topics, or GitOps manifests across separate repos |
 | LLM Doc Generators | RepoSwarm, repo-map | High-level narrative summaries | Token cost on every refresh, latency, hallucination risk |
 | Context Bundlers | Repomix | Packs raw source files into one prompt | Increases context size instead of routing to the exact seam |
-| **`polyrepo-map`** | This project | **Zero-LLM, stdlib-only, 2-tier runtime seam index** | Designed for cross-repo contracts; pair with `rg` or LSP for intra-file edits |
+| **`polyrepo-map`** | This project | **Zero-LLM, stdlib-only, 2-tier runtime seam index** | Built for cross-repo contracts; pair with `rg` or LSP for intra-file edits |
+
+---
+
+## Quick Start
+
+### Run immediately with `uvx` (zero install)
+
+```bash
+# Once published on PyPI:
+uvx polyrepo-map init /path/to/your-workspace
+uvx polyrepo-map build /path/to/your-workspace/_system-map/sysmap.json
+
+# Or directly from GitHub right now:
+uvx --from git+https://github.com/ghk0409/polyrepo-map polyrepo-map init /path/to/your-workspace
+uvx --from git+https://github.com/ghk0409/polyrepo-map polyrepo-map build /path/to/your-workspace/_system-map/sysmap.json
+```
+
+### Or install with `pip` / `uv tool`
+
+```bash
+uv tool install polyrepo-map
+# or: pip install polyrepo-map
+# or from GitHub: pip install git+https://github.com/ghk0409/polyrepo-map.git
+```
+
+### Install the bundled AI Agent Skill (`SKILL.md`)
+
+Teach Claude Code, Codex, Antigravity, or Cursor to read `SYSTEM_MAP.md` first and distill new cross-repo flows into `flows/`:
+
+```bash
+# Installs to ~/.agents/skills/polyrepo-map/SKILL.md (default)
+polyrepo-map install-skill
+
+# Or target specific agents: agents | claude | codex | cursor | all
+polyrepo-map install-skill --target claude
+polyrepo-map install-skill --target all
+```
+
+You can also inspect or copy [`skills/polyrepo-map/SKILL.md`](skills/polyrepo-map/SKILL.md) directly.
 
 ---
 
@@ -41,63 +128,9 @@ When you manage multiple interconnected repositories (microservices, BFF fronten
 
 ---
 
-## Quick Start
-
-### Install
-
-```bash
-# Run directly with uvx (once published) or install from source
-pip install -e .
-# or without installing:
-PYTHONPATH=src python3 -m polyrepo_map --help
-```
-
-### 1. Initialize your workspace
-
-```bash
-polyrepo-map init /path/to/your-workspace
-```
-
-This creates `/path/to/your-workspace/_system-map/sysmap.json` with auto-discovered Git repositories without touching any individual service repo.
-
-### 2. Customize `sysmap.json` (optional)
-
-Add service roles, `aliases` (e.g., when repo `my-app-repo` deploys image `my-app`), `infra_repos`, `internal_domains`, `event_rules`, or `manual_edges`. See [`examples/acme-commerce/_system-map/sysmap.json`](examples/acme-commerce/_system-map/sysmap.json).
-
-### 3. Build the map
-
-```bash
-polyrepo-map build /path/to/your-workspace/_system-map/sysmap.json
-```
-
-### 4. Install the bundled AI Agent Skill (`SKILL.md`)
-
-Teach Claude Code, Codex, Antigravity, or Cursor to read `SYSTEM_MAP.md` first and distill new cross-repo flows into `flows/`:
-
-```bash
-# Installs to ~/.agents/skills/polyrepo-map/SKILL.md (default)
-polyrepo-map install-skill
-
-# Or target specific agents: claude | codex | cursor | agents | all
-polyrepo-map install-skill --target claude
-polyrepo-map install-skill --target all
-```
-
-You can also inspect or copy [`skills/polyrepo-map/SKILL.md`](skills/polyrepo-map/SKILL.md) directly.
-
----
-
-## Live Example
-
-Explore a complete multi-stack example (NestJS + Spring Boot + BullMQ + Prisma + Kafka + Protobuf + Next.js + Kubernetes/Caddy GitOps) in [`examples/acme-commerce/`](examples/acme-commerce/_system-map/SYSTEM_MAP.md):
-
-```bash
-PYTHONPATH=src python3 -m polyrepo_map build examples/acme-commerce/_system-map/sysmap.json
-```
-
----
-
 ## `sysmap.json` Key Options
+
+Customize `/path/to/workspace/_system-map/sysmap.json` (your individual service Git repos are never modified):
 
 | Key | Description |
 |---|---|
@@ -112,6 +145,8 @@ PYTHONPATH=src python3 -m polyrepo_map build examples/acme-commerce/_system-map/
 | `package_rules` | `npm_scopes` (`["@acme/"]`) and `wheel_dirs` |
 | `services.<rel>.aliases` | Extra app/image names for matching GitOps manifests |
 | `manual_edges` | Explicit edges (`from`, `to`, `label`, `style: "solid"\|"dashed"`) merged into auto Mermaid |
+
+See [`examples/acme-commerce/_system-map/sysmap.json`](examples/acme-commerce/_system-map/sysmap.json) for a full working example.
 
 ---
 
