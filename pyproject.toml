@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "polyrepo-map"
+version = "0.1.0"
+description = "Zero-LLM, zero-dependency cross-repo system map & contract index generator for AI coding agents"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["multi-repo", "polyrepo", "microservices", "ai-agents", "architecture", "system-map", "claude-code", "codex"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Documentation",
+]
+
+[project.urls]
+Homepage = "https://github.com/ghk0409/polyrepo-map"
+Repository = "https://github.com/ghk0409/polyrepo-map"
+Issues = "https://github.com/ghk0409/polyrepo-map/issues"
+
+[project.scripts]
+polyrepo-map = "polyrepo_map.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"polyrepo_map.data" = ["SKILL.md"]

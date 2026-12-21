@@ -1,0 +1,7 @@
+api.acme.internal {
+    reverse_proxy orders-nestjs:3000
+}
+
+billing.acme.internal {
+    reverse_proxy billing-spring:8080
+}

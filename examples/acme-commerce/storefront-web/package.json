@@ -1,0 +1,9 @@
+{
+  "name": "storefront-web",
+  "private": true,
+  "dependencies": {
+    "next": "15.0.0",
+    "@acme/ui": "1.4.0",
+    "@acme/api-types": "0.9.1"
+  }
+}

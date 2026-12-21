@@ -1,0 +1,11 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Acme Orders API",
+    "version": "1.2.0"
+  },
+  "paths": {
+    "/api/v1/orders": { "get": {}, "post": {} },
+    "/api/v1/orders/{id}": { "get": {} }
+  }
+}

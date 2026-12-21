@@ -1,0 +1,25 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders-nestjs
+spec:
+  template:
+    spec:
+      containers:
+        - name: orders
+          image: registry.acme.internal/orders-nestjs:1.2.0
+          ports:
+            - containerPort: 3000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: billing-spring
+spec:
+  template:
+    spec:
+      containers:
+        - name: billing
+          image: registry.acme.internal/billing-spring:2.0.1
+          ports:
+            - containerPort: 8080

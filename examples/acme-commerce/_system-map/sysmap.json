@@ -1,0 +1,51 @@
+{
+  "name": "Acme Commerce",
+  "language": "en",
+  "workspace_root": "..",
+  "output_dir": ".",
+  "max_depth": 2,
+  "exclude_dirs": ["_system-map"],
+  "internal_domains": ["acme.internal", "svc.cluster.local"],
+  "db_schemas": ["public"],
+  "auto_detect_brokers": true,
+  "infra_repos": ["platform-infra"],
+  "groups": [
+    { "id": "backend", "title": "Backend Services" },
+    { "id": "frontend", "title": "Frontend" },
+    { "id": "infra", "title": "Platform GitOps" }
+  ],
+  "services": {
+    "orders-nestjs": {
+      "group": "backend",
+      "role": "Order management API (NestJS + Prisma + OpenAPI + gRPC + Kafka/BullMQ)",
+      "status": "active"
+    },
+    "billing-spring": {
+      "group": "backend",
+      "role": "Invoice & payment settlement service (Spring Boot + JPA + Kafka)",
+      "status": "active"
+    },
+    "notifications-worker": {
+      "group": "backend",
+      "role": "Async transactional email worker (BullMQ)",
+      "status": "active"
+    },
+    "storefront-web": {
+      "group": "frontend",
+      "kind": "frontend",
+      "role": "Customer storefront web app (Next.js App Router BFF)",
+      "status": "active"
+    },
+    "platform-infra": {
+      "group": "infra",
+      "role": "Kubernetes & Caddy GitOps deployment repository",
+      "status": "infra"
+    }
+  },
+  "package_rules": {
+    "npm_scopes": ["@acme/"]
+  },
+  "manual_edges": [
+    { "from": "storefront-web", "to": "orders-nestjs", "label": "HTTP / BFF" }
+  ]
+}
