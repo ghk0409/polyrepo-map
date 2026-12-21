@@ -28,5 +28,5 @@ jobs:
         run: python3 -m polyrepo_map build examples/acme-commerce/_system-map/sysmap.json
       - name: Verify package installation & CLI
         run: |
-          python3 -m pip install --no-build-isolation --no-deps .
+          python3 -m pip install .
           polyrepo-map --help
