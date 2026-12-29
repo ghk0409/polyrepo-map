@@ -172,19 +172,44 @@ def _extract_sql_from_python(txt: str) -> List[str]:
     return chunks
 
 
+# A table name that stands alone in quotes or as a setting's value reaches the SQL through a variable
+NAMED_IN_CODE_RE = re.compile(r"[\"'`]([a-z][a-z0-9]*(?:_[a-z0-9]+)+)[\"'`]")
+NAMED_IN_CONFIG_RE = re.compile(r"[:=][ \t]*[\"']?([a-z][a-z0-9]*(?:_[a-z0-9]+)+)[\"']?[ \t]*$", re.M)
+
+
+def _tables_by_name(services: List[dict], infra_repos: List[str], tables: dict) -> Dict[str, Dict[str, List[str]]]:
+    """Files that name a known table without SQL around it, where the SQL scan found nothing: table -> repo -> files."""
+    by_short: Dict[str, List[str]] = collections.defaultdict(list)
+    for t in tables:
+        by_short[t.split(".")[-1]].append(t)
+    found: Dict[str, Dict[str, List[str]]] = collections.defaultdict(lambda: collections.defaultdict(list))
+    for svc in services:
+        if svc["is_frontend_only"] or svc["rel"] in infra_repos:
+            continue
+        for p in iter_source_files(svc["path"], (".py", ".go", ".rs", ".ts", ".java", ".kt", ".yaml", ".yml", ".toml", ".properties", ".example")):
+            rx = NAMED_IN_CODE_RE if p.suffix in (".py", ".go", ".rs", ".ts", ".java", ".kt") else NAMED_IN_CONFIG_RE
+            file = p.relative_to(svc["path"]).as_posix()
+            for name in {m.group(1) for m in rx.finditer(p.read_text("utf-8", "ignore"))} & by_short.keys():
+                for t in by_short[name]:
+                    if not any(file in tables[t][k].get(svc["rel"], ()) for k in tables[t]):
+                        found[t][svc["rel"]].append(file)
+    return found
+
+
 def extract_db_tables(cfg: SysmapConfig, services: List[dict]) -> dict:
     known_schemas = {s.lower() for s in cfg.db_schemas} | {"public", "default"}
     preserve_prefixes = {s.lower() for s in cfg.preserve_schema_prefixes}
 
-    tables: Dict[str, Dict[str, Set[str]]] = collections.defaultdict(
-        lambda: {"ddl": set(), "write": set(), "read": set()}
+    # table -> access kind -> repo -> files, in scan order
+    tables: Dict[str, Dict[str, Dict[str, Dict[str, None]]]] = collections.defaultdict(
+        lambda: {kind: collections.defaultdict(dict) for kind in ("ddl", "write", "read")}
     )
     migration_owners: List[dict] = []
     declared: Set[str] = set()
-    pending: List[tuple[str, str, str]] = []
-    sql_chunks: List[tuple[str, str]] = []
+    pending: List[tuple[str, str, str, str]] = []
+    sql_chunks: List[tuple[str, str, str]] = []
 
-    def add(raw: str, kind: str, rel: str, *, certain: bool = False) -> None:
+    def add(raw: str, kind: str, rel: str, file: str, *, certain: bool = False) -> None:
         # Quoting is dropped by the ORM forms, so a declared name is never a syntax word
         norm = _normalize_table(f'"{raw}"' if certain and "." not in raw else raw, known_schemas, preserve_prefixes)
         if not norm:
@@ -192,9 +217,9 @@ def extract_db_tables(cfg: SysmapConfig, services: List[dict]) -> dict:
         if certain:
             declared.add(norm)
         elif _is_ambiguous(norm):
-            pending.append((norm, kind, rel))
+            pending.append((norm, kind, rel, file))
             return
-        tables[norm][kind].add(rel)
+        tables[norm][kind][rel][file] = None
 
     for svc in services:
         if svc["is_frontend_only"] or svc["rel"] in cfg.infra_repos:
@@ -229,6 +254,7 @@ def extract_db_tables(cfg: SysmapConfig, services: List[dict]) -> dict:
 
         for p in iter_source_files(repo, (".sql", ".py", ".go", ".rs", ".ts", ".java", ".kt", ".prisma"), include_tests=False):
             txt = p.read_text("utf-8", "ignore")
+            file = p.relative_to(repo).as_posix()
             chunks: List[str] = []
             if p.suffix == ".sql":
                 chunks = [txt]
@@ -238,17 +264,17 @@ def extract_db_tables(cfg: SysmapConfig, services: List[dict]) -> dict:
                     body = bm.group(2)
                     map_m = re.search(r'@@map\(\s*"([^"]+)"\s*\)', body)
                     raw_tbl = map_m.group(1) if map_m else re.sub(r"(?<!^)(?=[A-Z])", "_", model_name).lower()
-                    add(raw_tbl, "ddl", rel, certain=True)
+                    add(raw_tbl, "ddl", rel, file, certain=True)
             elif p.suffix == ".py":
                 chunks = _extract_sql_from_python(txt)
                 for m in re.finditer(r'op\.(?:create_table|add_column|alter_column|drop_table)\(\s*["\']([a-zA-Z_][a-zA-Z0-9_]*)["\']', txt):
-                    add(m.group(1), "ddl", rel, certain=True)
+                    add(m.group(1), "ddl", rel, file, certain=True)
                 for m in re.finditer(r'__tablename__\s*=\s*["\']([a-zA-Z_][a-zA-Z0-9_]*)["\']', txt):
-                    add(m.group(1), "ddl", rel, certain=True)
+                    add(m.group(1), "ddl", rel, file, certain=True)
             elif p.suffix == ".ts":
                 for m in re.finditer(r"@Entity\(\s*(?:['\"]([a-zA-Z_][a-zA-Z0-9_]*)['\"]|\{[^}]*name\s*:\s*['\"]([a-zA-Z_][a-zA-Z0-9_]*)['\"])", txt):
                     raw_tbl = m.group(1) or m.group(2)
-                    add(raw_tbl, "ddl", rel, certain=True)
+                    add(raw_tbl, "ddl", rel, file, certain=True)
                 chunks = [
                     m.group(1)
                     for m in re.finditer(r"`([^`]{12,})`", txt)
@@ -256,7 +282,7 @@ def extract_db_tables(cfg: SysmapConfig, services: List[dict]) -> dict:
                 ]
             elif p.suffix in (".java", ".kt"):
                 for m in re.finditer(r'@Table\([^)]*name\s*=\s*"([a-zA-Z_][a-zA-Z0-9_]*)"', txt):
-                    add(m.group(1), "ddl", rel, certain=True)
+                    add(m.group(1), "ddl", rel, file, certain=True)
             elif p.suffix == ".go":
                 chunks = [
                     m.group(1)
@@ -273,14 +299,14 @@ def extract_db_tables(cfg: SysmapConfig, services: List[dict]) -> dict:
             for chunk in chunks:
                 cleaned = DYNAMIC_SCHEMA_RE.sub(" ", chunk)
                 cleaned = re.sub(r"(?<=\s)__EXPR__(?=[A-Za-z])", "", cleaned)  # f"{schema_with_dot}orders"
-                cleaned = re.sub(r"\bON\s+DUPLICATE\s+KEY\s+UPDATE\b.*", "", cleaned, flags=re.I | re.S)
+                cleaned = re.sub(r"\bON\s+DUPLICATE\s+KEY\s+UPDATE\b[^;]*", "", cleaned, flags=re.I)
                 cleaned = re.sub(
                     r"\bON\s+(?:UPDATE|DELETE)\s+(?:CASCADE|SET\s+NULL|RESTRICT|NO\s+ACTION|CURRENT_TIMESTAMP(?:\(\d*\))?)",
                     "",
                     cleaned,
                     flags=re.I,
                 )
-                sql_chunks.append((rel, cleaned))
+                sql_chunks.append((rel, file, cleaned))
                 # `CREATE TABLE sales.orders (` proves `sales` is a schema; no need to configure it
                 for rx in (DECLARED_SQL_RE, STRONG_WRITE_RE):
                     for m in rx.finditer(cleaned):
@@ -288,7 +314,7 @@ def extract_db_tables(cfg: SysmapConfig, services: List[dict]) -> dict:
                         if raw.count(".") == 1 and "__expr__" not in raw:
                             known_schemas.add(raw.split(".")[0])
 
-    for rel, cleaned in sql_chunks:
+    for rel, file, cleaned in sql_chunks:
         ctes = {m.group(1).lower() for m in CTE_RE.finditer(cleaned)}
         for rx, kind in ((DECLARED_SQL_RE, "ddl"), (STRONG_WRITE_RE, "write")):
             for m in rx.finditer(cleaned):
@@ -296,21 +322,22 @@ def extract_db_tables(cfg: SysmapConfig, services: List[dict]) -> dict:
                 norm = None if "__expr__" in raw.lower() else _normalize_table(raw, known_schemas, preserve_prefixes)
                 if norm and norm.split(".")[-1] not in ctes:
                     declared.add(norm)
-                    tables[norm][kind].add(rel)
+                    tables[norm][kind][rel][file] = None
         for rx, kind in ((DDL_SQL_RE, "ddl"), (WRITE_SQL_RE, "write"), (READ_SQL_RE, "read")):
             for m in rx.finditer(cleaned):
                 raw = m.group(1)
                 if "__expr__" not in raw.lower() and raw.split(".")[-1].strip("\"`").lower() not in ctes:
-                    add(raw, kind, rel)
+                    add(raw, kind, rel, file)
 
     # Everyday words count as tables only if some repo in the workspace proves they are
-    for norm, kind, rel in pending:
+    for norm, kind, rel, file in pending:
         if norm in declared:
-            tables[norm][kind].add(rel)
+            tables[norm][kind][rel][file] = None
 
+    named = _tables_by_name(services, cfg.infra_repos, tables)
     shared = {}
     for tbl, ops in tables.items():
-        all_repos = ops["ddl"] | ops["write"] | ops["read"]
+        all_repos = {*ops["ddl"], *ops["write"], *ops["read"]}
         if len(all_repos) >= 2:
             shared[tbl] = {
                 "ddl": sorted(ops["ddl"]),
@@ -321,5 +348,6 @@ def extract_db_tables(cfg: SysmapConfig, services: List[dict]) -> dict:
 
     return {
         "shared_tables": shared,
+        "tables": {t: {k: {r: list(f) for r, f in sorted(ops[k].items())} for k in ops} | {"named": named.get(t, {})} for t, ops in sorted(tables.items())},
         "migration_owners": migration_owners,
     }

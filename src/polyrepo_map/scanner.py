@@ -7,6 +7,7 @@ import re
 import subprocess
 import warnings
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
@@ -78,11 +79,57 @@ def run_git(repo: Path, args: Sequence[str], timeout: int = 5) -> str:
         return ""
 
 
+def grep_ref(repo: Path, ref: str, pattern: str) -> Optional[Dict[str, List[str]]]:
+    """Search a commit's files for whole words: {file: line numbers}, or None if Git could not search.
+
+    The matching text is dropped, since it can hold a password, and files the scan never reads are left out.
+    This reads stored objects, not the working tree, so no filter runs; textconv programs are switched off.
+    """
+    cmd = ["git", *SAFE_GIT_OPTIONS, "-C", str(repo), "grep", "-nIwEz", "--no-color", "--no-textconv", "--no-recurse-submodules",
+           "-e", pattern, ref, "--", ":!*.md"]
+    if ref.startswith("-"):
+        return None
+    try:
+        done = subprocess.run(cmd, env={**os.environ, **SAFE_GIT_ENV}, capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode not in (0, 1):  # 1 means no match
+        return None
+    hits: Dict[str, List[str]] = {}
+    for row in done.stdout.decode("utf-8", "ignore").split("\n"):
+        m = re.match(r"([^\0]+)\0(\d+)[\0:]", row)
+        if m and not _never_scanned(m[1].removeprefix(ref + ":")):
+            hits.setdefault(m[1].removeprefix(ref + ":"), []).append(m[2])
+    return hits
+
+
+def upstream_gap(repo: Path) -> dict:
+    """Commits the checked-out branch lacks, per remote ref, judged by what was last fetched. Never fetches."""
+    refs = [run_git(repo, ["rev-parse", "--abbrev-ref", r]) for r in ("@{upstream}", "origin/HEAD")]
+    behind = []
+    for ref in dict.fromkeys(r for r in refs if r):
+        count = run_git(repo, ["rev-list", "--count", f"HEAD..{ref}"])
+        if count.isdigit() and int(count):
+            behind.append({"ref": ref, "commits": int(count)})
+    fetched = "-"
+    if behind:
+        try:
+            fetched = date.fromtimestamp((repo / run_git(repo, ["rev-parse", "--git-path", "FETCH_HEAD"])).stat().st_mtime).isoformat()
+        except OSError:
+            pass
+    return {"behind": behind, "fetched": fetched}
+
+
 def is_secret_env_file(filename: str) -> bool:
     """Block actual .env files while allowing .env.example / .env.sample templates."""
     if not filename.startswith(".env"):
         return False
     return not (filename.endswith(".example") or filename.endswith(".sample") or filename.endswith(".template"))
+
+
+def _never_scanned(rel: str, include_tests: bool = False) -> bool:
+    *parents, fn = rel.split("/")
+    return is_secret_env_file(fn) or any(d in SKIP_DIRS or (not include_tests and d in TEST_DIRS) for d in parents)
 
 
 @dataclass(frozen=True)
@@ -154,12 +201,10 @@ def iter_source_files(
     max_bytes: int = 350_000,
 ) -> Iterable[Path]:
     for rel in list_repo_files(repo).files:
-        *parents, fn = rel.split("/")
-        if any(d in SKIP_DIRS or (not include_tests and d in TEST_DIRS) for d in parents):
-            continue
-        if is_secret_env_file(fn):
+        if _never_scanned(rel, include_tests):
             continue
         p = repo / rel
+        fn = p.name
         if p.suffix.lower() not in exts and fn not in extra_filenames and not fn.endswith((".example", ".sample")):
             continue
         try:

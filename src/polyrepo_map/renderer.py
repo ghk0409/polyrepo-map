@@ -306,6 +306,77 @@ def render_http_contracts_md(cfg: SysmapConfig, http_data: dict, generated_at: s
     return "\n".join(lines)
 
 
+def render_blind_spots_md(cfg: SysmapConfig, blind: dict, generated_at: str) -> str:
+    lines = [
+        f"# {_t(cfg, 'Blind Spots: What the Scan Could Not See', '지도가 확인하지 못한 곳')} (`index/blind-spots.md`)",
+        "",
+        f"> {_t(cfg, 'Auto-generated', '자동 생성')}: `{generated_at}` (`polyrepo-map`)",
+        "> " + _t(
+            cfg,
+            "Check these places in the source instead of searching every repo again.",
+            "모든 레포를 다시 검색하지 말고 여기 적힌 곳만 원본에서 확인하세요.",
+        ),
+        "",
+        f"## {_t(cfg, 'Checkouts That Lack Fetched Commits', '받아 둔 커밋보다 뒤처진 체크아웃')}",
+        "",
+    ]
+    none = _t(cfg, "*(none)*", "*(없음)*")
+    if blind["stale"]:
+        lines.extend([
+            _t(cfg, "The map was built from the checked-out branch. Nothing is fetched, so the real gap can be larger.", "지도는 체크아웃된 브랜치로 만듭니다. 새로 fetch하지 않으므로 실제 차이는 더 클 수 있습니다."),
+            "",
+            _t(cfg, "| Repo | Branch | Missing commits | Last fetch |", "| 레포 | 브랜치 | 빠진 커밋 | 마지막 fetch |"),
+            "|---|---|---|---|",
+        ])
+        for s in blind["stale"]:
+            gaps = ", ".join(f"{b['commits']} (`{b['ref']}`)" for b in s["behind"])
+            lines.append(f"| `{s['repo']}` | `{s['branch']}` | {gaps} | {s['fetched']} |")
+    else:
+        lines.append(none)
+
+    lines.extend([
+        "",
+        f"## {_t(cfg, 'Addresses Set Outside the Repo', '레포 밖에서 정해지는 주소')}",
+        "",
+        _t(
+            cfg,
+            "The code reads these settings, but no value is in the repo, so the target is unknown. Datastores, brokers, mail, telemetry, and webhooks are left out.",
+            "코드가 읽는 설정이지만 레포에 값이 없어 호출 대상을 알 수 없습니다. DB·브로커·메일·모니터링·웹훅 주소는 제외했습니다.",
+        ),
+        "",
+    ])
+    if blind["unresolved"]:
+        lines.extend([_t(cfg, "| Repo | Setting (first use) |", "| 레포 | 설정 (처음 나온 곳) |"), "|---|---|"])
+        for u in blind["unresolved"]:
+            lines.append(f"| `{u['repo']}` | " + "<br>".join(f"`{k['key']}` (`{k['at']}`)" for k in u["keys"][:8])
+                + (f"<br>+{len(u['keys']) - 8} more" if len(u["keys"]) > 8 else "") + " |")
+    else:
+        lines.append(none)
+
+    lines.extend(["", f"## {_t(cfg, 'Possible Calls With Too Little Evidence', '근거가 부족한 호출 후보')}", ""])
+    if blind["weak_links"]:
+        lines.extend([_t(cfg, "| Caller | Possible target | Shared path | Evidence |", "| 호출 | 대상 후보 | 일치한 경로 | 근거 파일 |"), "|---|---|---|---|"])
+        for w in blind["weak_links"]:
+            lines.append(f"| `{w['from']}` | `{w['to']}` | `{w['sample_paths'][0]}` | `{w['evidence'][0]}` |")
+    else:
+        lines.append(none)
+
+    lines.extend(["", f"## {_t(cfg, 'Services With No Known Domain', '도메인을 모르는 서비스')}", ""])
+    if blind["no_address"]:
+        lines.extend([
+            _t(
+                cfg,
+                "Calls to a public address of these services are missed. Add it to `services.<rel>.hosts` in `sysmap.json`.",
+                "이 서비스의 공개 주소로 가는 호출은 찾지 못합니다. `sysmap.json`의 `services.<레포>.hosts`에 추가하세요.",
+            ),
+            "",
+            *(f"- `{r}`" for r in blind["no_address"]),
+        ])
+    else:
+        lines.append(none)
+    return "\n".join(lines) + "\n"
+
+
 def render_packages_md(cfg: SysmapConfig, pkg_data: dict, generated_at: str) -> str:
     idx_dir = cfg.output_dir / "index"
     lines = [
@@ -506,6 +577,7 @@ def render_system_map_md(
     event_data: dict,
     pkg_data: dict,
     infra_data: dict,
+    blind: dict,
     generated_files: List[str],
     generated_at: str,
     refresh_cmd: str,
@@ -566,6 +638,12 @@ def render_system_map_md(
             lines.append(
                 f"| **{_t(cfg, 'Internal Packages, Wheels & Workspaces', '내부 패키지 · 휠 · 워크스페이스 의존성')}** | [`index/packages.md`](index/packages.md) |"
             )
+        unsure = len({u["repo"] for u in blind["unresolved"]})
+        lines.append(
+            f"| **{_t(cfg, 'What the Map Could Not See', '지도가 확인하지 못한 곳')}** | [`index/blind-spots.md`](index/blind-spots.md) ("
+            + _t(cfg, f"{len(blind['stale'])} stale checkouts, {unsure} repos with unknown targets", f"뒤처진 체크아웃 {len(blind['stale'])}개, 대상 모르는 주소가 있는 레포 {unsure}개")
+            + ") |"
+        )
         lines.append(
             f"| **{_t(cfg, 'Full Repo Inventory (Branches, Ports, Entry Docs)', '전체 레포 인벤토리 (브랜치·포트·진입 문서)')}** | [`index/services.md`](index/services.md) ({len(services)} repos, {active_count} active) |"
         )
@@ -624,8 +702,8 @@ def render_system_map_md(
         ),
         _t(
             cfg,
-            "- **Agent workflow**: Read `SYSTEM_MAP.md` → `rg` the relevant `index/*.md` → open only the exact target files.",
-            "- **에이전트 활용 팁**: 타 레포 원문을 뒤지기 전에 `SYSTEM_MAP.md` → 해당 `index/*.md`에서 `rg` → 지목된 파일만 읽습니다.",
+            "- **Agent workflow**: Run `polyrepo-map query <repo|table|event>` first. Without the command, `rg` the relevant `index/*.md`, then open only the files it names.",
+            "- **에이전트 활용 팁**: 먼저 `polyrepo-map query <레포|테이블|이벤트>`를 실행합니다. 명령이 없으면 해당 `index/*.md`를 `rg`로 조회하고 지목된 파일만 읽습니다.",
         ),
         "",
     ])

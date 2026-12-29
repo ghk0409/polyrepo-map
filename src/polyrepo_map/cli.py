@@ -1,4 +1,4 @@
-"""CLI entry point for polyrepo-map (init / build / install-skill)."""
+"""CLI entry point for polyrepo-map (init / build / query / install-skill)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from polyrepo_map.config import SysmapConfig, load_config
+from polyrepo_map.extractors.blind_spots import extract_blind_spots
 from polyrepo_map.extractors.contracts import extract_http_and_contracts
 from polyrepo_map.extractors.db_tables import extract_db_tables
 from polyrepo_map.extractors.events import extract_events
@@ -18,8 +19,10 @@ from polyrepo_map.extractors.http_links import extract_http_links
 from polyrepo_map.extractors.infra import extract_infra_deployments
 from polyrepo_map.extractors.inventory import discover_services, inspect_services
 from polyrepo_map.extractors.packages import extract_packages
+from polyrepo_map.query import DATA_FILE, SECTIONS, build_data, find_data, run_query, write_data
 from polyrepo_map.scanner import reset_listings
 from polyrepo_map.renderer import (
+    render_blind_spots_md,
     render_db_tables_md,
     render_events_md,
     render_http_contracts_md,
@@ -105,12 +108,14 @@ def cmd_build(config_path: Path, refresh_cmd: Optional[str] = None) -> int:
     event_data = extract_events(cfg, services)
     pkg_data = extract_packages(cfg, services)
     infra_data = extract_infra_deployments(cfg, services)
-    http_data["links"] = extract_http_links(cfg, services, http_data, infra_data)
+    http_data.update(extract_http_links(cfg, services, http_data, infra_data))
+    blind = extract_blind_spots(cfg, services, http_data)
 
     outputs = {
         idx_dir / "services.md": render_services_md(cfg, services, generated_at),
         idx_dir / "http-contracts.md": render_http_contracts_md(cfg, http_data, generated_at),
         idx_dir / "db-tables.md": render_db_tables_md(cfg, db_data, generated_at),
+        idx_dir / "blind-spots.md": render_blind_spots_md(cfg, blind, generated_at),
     }
 
     if event_data.get("declarative") or event_data.get("brokers"):
@@ -132,6 +137,7 @@ def cmd_build(config_path: Path, refresh_cmd: Optional[str] = None) -> int:
         event_data,
         pkg_data,
         infra_data,
+        blind,
         gen_rel_list,
         generated_at,
         effective_cmd,
@@ -140,8 +146,19 @@ def cmd_build(config_path: Path, refresh_cmd: Optional[str] = None) -> int:
     for path, content in outputs.items():
         path.write_text(content, encoding="utf-8")
         print(f"wrote {path.relative_to(cfg.output_dir)} ({len(content.splitlines())} lines)")
+    write_data(cfg.output_dir / DATA_FILE, build_data(cfg, services, http_data, db_data, event_data, infra_data, blind, generated_at))
 
     return 0
+
+
+def cmd_query(term: str, map_dir: Optional[Path], sections: List[str]) -> int:
+    data_path = find_data((map_dir or Path.cwd()).resolve())
+    if data_path is None:
+        print("no built map found here or in a parent directory; pass --map <dir>, or run `polyrepo-map build` first", file=sys.stderr)
+        return 2
+    code, text = run_query(data_path, term, sections)
+    print(text, file=sys.stderr if code else sys.stdout)
+    return code
 
 
 def _read_bundled_skill() -> str:
@@ -185,6 +202,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_build.add_argument("config", type=Path, help="Path to sysmap.json (or directory containing sysmap.json)")
     p_build.add_argument("--refresh-cmd", type=str, default=None, help="Custom refresh command string to display in header")
 
+    p_query = sub.add_parser("query", help="Print what the map knows, and does not know, about one repo, table, or event")
+    p_query.add_argument("term", help="Repo, table, or event/topic name")
+    p_query.add_argument("--map", type=Path, default=None, help="Map or workspace directory (default: search upwards from here)")
+    for name in SECTIONS:
+        p_query.add_argument(f"--{name}", dest="sections", action="append_const", const=name, help=f"Repo queries: show only {name}")
+
     p_skill = sub.add_parser("install-skill", help="Install the bundled SKILL.md into your AI coding agent skills directory")
     p_skill.add_argument(
         "--target",
@@ -200,6 +223,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         ws = args.workspace.resolve()
         out = args.output.resolve() if args.output else (ws / "_system-map")
         return cmd_init(ws, out, args.name, args.lang)
+
+    if args.command == "query":
+        return cmd_query(args.term, args.map, args.sections or [])
 
     if args.command == "install-skill":
         return cmd_install_skill(args.target, args.dir, args.force)

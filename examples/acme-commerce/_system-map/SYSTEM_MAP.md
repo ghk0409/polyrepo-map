@@ -1,6 +1,6 @@
 # Acme Commerce Cross-Repo System Map (`SYSTEM_MAP.md`)
 
-> Auto-generated: `2026-12-29 14:43` | Refresh: `polyrepo-map build examples/acme-commerce/_system-map/sysmap.json`
+> Auto-generated: `2026-12-29 15:07` | Refresh: `polyrepo-map build examples/acme-commerce/_system-map/sysmap.json`
 > Read this map first to locate cross-repo seams in seconds. Query `index/*.md` with `rg` for details.
 
 ## 1. Topology Overview
@@ -35,6 +35,7 @@ flowchart LR
 | **Async Events, Outbox & Message Brokers** | [`index/event-contracts.md`](index/event-contracts.md) (outbox/rules 0, broker topics 3) |
 | **GitOps, Caddy & K8s Deployments** | [`index/infra-deployments.md`](index/infra-deployments.md) |
 | **Internal Packages, Wheels & Workspaces** | [`index/packages.md`](index/packages.md) |
+| **What the Map Could Not See** | [`index/blind-spots.md`](index/blind-spots.md) (0 stale checkouts, 0 repos with unknown targets) |
 | **Full Repo Inventory (Branches, Ports, Entry Docs)** | [`index/services.md`](index/services.md) (5 repos, 4 active) |
 
 ## 3. Active Services Quick Table
@@ -57,4 +58,4 @@ Accumulate cross-repo domain flows in 15-35 lines under [`flows/README.md`](flow
 
 - **Do not edit manually**: `SYSTEM_MAP.md` and `index/*.md` are overwritten by `polyrepo-map build`.
 - **Metadata & overrides**: Edit [`sysmap.json`](sysmap.json) and rebuild.
-- **Agent workflow**: Read `SYSTEM_MAP.md` → `rg` the relevant `index/*.md` → open only the exact target files.
+- **Agent workflow**: Run `polyrepo-map query <repo|table|event>` first. Without the command, `rg` the relevant `index/*.md`, then open only the files it names.
