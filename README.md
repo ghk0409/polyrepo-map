@@ -122,6 +122,19 @@ polyrepo-map install-skill --target all
 
 You can also inspect or copy [`skills/polyrepo-map/SKILL.md`](skills/polyrepo-map/SKILL.md) directly.
 
+### Ask one question
+
+After a build, get only the part you need instead of reading the index files:
+
+```bash
+polyrepo-map query orders-nestjs             # callers, calls, shared tables, events, deployment files
+polyrepo-map query orders-nestjs --callers   # one section only
+polyrepo-map query commerce_orders           # who declares, writes, and reads a table, with file and line
+polyrepo-map query order.created             # producers and consumers of a topic or event
+```
+
+It works from any directory inside the workspace; elsewhere, pass `--map /path/to/workspace`. Each answer also lists what the scan could not see, so an agent checks those places instead of searching every repo again. If a checkout is behind commits you already fetched, the newer commits are searched as well.
+
 ---
 
 ## How Links Are Found, and What Is Missed
@@ -132,11 +145,12 @@ The map is a static scan. It tells you where to look; it does not prove what hap
 |---|---|---|
 | HTTP, basis `host` (solid edge) | Code or config names a host that exactly one other repo owns: repo name, alias, Compose service it builds, Kubernetes Service, ingress host, or a host your infra repo routes to it | Addresses assembled at runtime. A host in a block-list or test case looks the same as a call |
 | HTTP, basis `path` (dashed `HTTP?` edge) | At least two URL paths that only one other repo serves, or one path next to a base-URL variable named after it | Paths served by two or more repos are skipped as ambiguous |
-| Shared tables | SQL text and ORM declarations. Everyday names (`events`, `device`, `order`) count once a schema declares them | Table names built at runtime. Two services with separate databases can use the same name; those rows are marked for checking |
+| Shared tables | SQL text and ORM declarations. Everyday names (`events`, `device`, `order`) count once a schema declares them | Table names built at runtime. If the name appears as a plain string or setting, `query` lists that file. Two services with separate databases can use the same name; those rows are marked for checking |
 | Brokers | Topic or queue name as a string literal on both sides | Names passed through variables or config |
 
 - **Every HTTP row lists the file and line behind it.** Open it before relying on the row.
 - **A missing row does not mean there is no dependency.** For security or impact analysis, confirm in the source and on the branch you deploy.
+- **`index/blind-spots.md` lists what the scan could not see**: checkouts that lack commits you already fetched, address settings with no value in the repo, calls with too little evidence to draw, and services with no known domain. `query` shows the entries that matter for your question.
 - **Only files tracked by Git are read**, from the branch you have checked out. Ignored files, submodules, and untracked files are left out; `index/services.md` shows how many untracked files each repo has. Directories without Git are read in full.
 
 **Accuracy check.** On the public [Sock Shop](https://github.com/microservices-demo) polyrepo (8 service repos and 1 deployment repo, read by hand first), 4 of the 6 HTTP links between services were found and none were invented. It also reported the load test in the deployment repo that calls `front-end`, which is real. The 2 missed links (`orders` → `payment`, `orders` → `shipping`) build their address in Java at runtime.

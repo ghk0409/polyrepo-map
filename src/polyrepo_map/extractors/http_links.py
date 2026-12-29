@@ -49,7 +49,7 @@ TEST_FILE_RE = re.compile(r"\.(?:spec|test|d|min|stories)\.[a-z]+$|_test\.(?:go|
 RESERVED_TLDS = (".invalid", ".test", ".example", ".localhost")
 # Segments too common to say anything about who serves the path
 GENERIC_SEGMENTS = {
-    "api", "apis", "v1", "v2", "v3", "v4", "internal", "public", "admin", "health", "healthz", "livez",
+    "api", "apis", "v1", "v2", "v3", "v4", "internal", "public", "admin", "health", "healthz", "live", "livez",
     "readyz", "ready", "status", "metrics", "docs", "login", "logout", "auth", "me", "rest", "graphql",
 }
 NAME_NOISE = {"api", "app", "service", "svc", "server", "backend", "web", "worker", "client", "url", "base", "public", "next", "http", "host"}
@@ -135,6 +135,9 @@ class _Directory:
             if len(owners) == 1:
                 return next(iter(owners))
         return None
+
+    def owned_by(self, rel: str) -> List[str]:
+        return sorted(h for h, owners in self._owners.items() if owners == {rel})
 
 
 def _build_directory(cfg: SysmapConfig, services: List[dict], infra_data: dict) -> _Directory:
@@ -230,7 +233,7 @@ class _RouteIndex:
         return {rel: route for rel, route in found.items() if route}
 
 
-def _is_runtime_source(rel: Path) -> bool:
+def is_runtime_source(rel: Path) -> bool:
     """Skip tests, docs, and tool directories: they mention hosts and paths the service never calls."""
     if TEST_FILE_RE.search(rel.name):
         return False
@@ -267,10 +270,14 @@ def _name_tokens(name: str) -> Set[str]:
     return {t.rstrip("s") for t in re.split(r"[^a-z0-9]+", name.lower()) if len(t) > 2} - NAME_NOISE
 
 
-def extract_http_links(cfg: SysmapConfig, services: List[dict], http_data: dict, infra_data: dict) -> List[dict]:
-    """Return one row per (caller, target): basis, confidence and up to three evidence locations."""
+def extract_http_links(cfg: SysmapConfig, services: List[dict], http_data: dict, infra_data: dict) -> dict:
+    """Return one row per (caller, target) with its basis and up to three evidence locations.
+
+    `weak_links` holds pairs that share a single path: too little to draw, but worth a look.
+    `known_hosts` lists the names each repo can be reached by, for searching elsewhere.
+    """
     if not cfg.auto_detect_http:
-        return []
+        return {"links": [], "weak_links": [], "known_hosts": {}}
     directory = _build_directory(cfg, services, infra_data)
     by_rel = {s["rel"]: s for s in services}
     can_serve = {s["rel"] for s in services if not s["is_frontend_only"] and s["rel"] not in cfg.infra_repos}
@@ -293,7 +300,7 @@ def extract_http_links(cfg: SysmapConfig, services: List[dict], http_data: dict,
             continue
         own = _tails(own_paths.get(rel, set()) | _own_frontend_paths(repo))
         for p in iter_source_files(repo, CODE_EXTS + CONFIG_EXTS):
-            if not _is_runtime_source(p.relative_to(repo)):
+            if not is_runtime_source(p.relative_to(repo)):
                 continue
             txt = p.read_text("utf-8", "ignore")
             is_code = p.suffix in CODE_EXTS
@@ -343,11 +350,11 @@ def extract_http_links(cfg: SysmapConfig, services: List[dict], http_data: dict,
                         named_hits.add((rel, target))
 
     rows: List[dict] = []
+    weak: List[dict] = []
     for pair in sorted({*host_hits, *path_hits}):
         hosts, paths = host_hits.get(pair, {}), path_hits.get(pair, {})
-        if not hosts and len(paths) < 2 and pair not in named_hits:
-            continue
-        rows.append({
+        is_weak = not hosts and len(paths) < 2 and pair not in named_hits
+        (weak if is_weak else rows).append({
             "from": pair[0],
             "to": pair[1],
             "basis": "host" if hosts else "path",
@@ -356,4 +363,8 @@ def extract_http_links(cfg: SysmapConfig, services: List[dict], http_data: dict,
             "sample_paths": ["/" + "/".join(s) for s in sorted(paths)[:3]],
             "evidence": (sorted(hosts.values()) + sorted(paths.values()))[:3],
         })
-    return rows
+    return {
+        "links": rows,
+        "weak_links": weak,
+        "known_hosts": {s["rel"]: directory.owned_by(s["rel"]) for s in services},
+    }

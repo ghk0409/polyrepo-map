@@ -221,6 +221,114 @@ class TestHttpLinks(Workspace):
         self.assertEqual(self.links(), {})
 
 
+class TestQuery(Workspace):
+    def query(self, *args: str, code: int = 0) -> str:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(main(["query", *args, "--map", str(self.ws)]), code)
+        return out.getvalue() + err.getvalue()
+
+    def make_stale(self, repo: str, files: Dict[str, str]) -> None:
+        """Leave `repo` one fetched commit behind origin/main."""
+        bare = self.ws.parent / f"{repo}.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+        self.git(repo, "branch", "-M", "main")
+        self.git(repo, "remote", "add", "origin", str(bare))
+        for rel, text in files.items():
+            self.write(f"{repo}/{rel}", text)
+        self.git(repo, "add", "-A")
+        self.git(repo, "commit", "-qm", "newer")
+        self.git(repo, "push", "-qu", "origin", "main")
+        self.git(repo, "reset", "-q", "--hard", "HEAD~1")
+
+    def test_callers_and_what_was_not_covered(self) -> None:
+        self.repo("api", {**API, "k8s/i.yaml": "kind: Ingress\nspec:\n  rules:\n    - host: api.shop.io\n"})
+        self.repo("known", {"w.py": 'U = "https://api.shop.io"\n'})
+        self.repo("one-path", {"c.py": 'def f(b, i):\n    g(f"{b}/v1/devices/{i}/readings")\n'})
+        self.repo("env-only", {"s.py": 'import os\nU = os.environ["DEVICE_API_URL"]\n', ".env.example": "DEVICE_API_URL=\nDB_HOST=\n"})
+        self.repo("behind", {"a.py": "x = 1\n"})
+        self.make_stale("behind", {"b.py": 'U = "https://api.shop.io/x"\n'})
+        self.build()
+        text = self.query("api", "--callers")
+        found, rest = text.split("## Not covered")
+        self.assertIn("- [host] known: w.py:1", found)
+        self.assertNotIn("one-path", found)
+        self.assertIn("- one-path: one shared path only, /v1/devices/{}/readings (c.py:2)", rest)
+        self.assertIn("- env-only: DEVICE_API_URL", rest)
+        self.assertNotIn("DB_HOST", rest)
+        self.assertNotIn("## Tables", text)
+
+        # The old checkout hides this one; the fetched commit has it
+        self.assertIn('- behind at origin/main: b.py:1\n', rest)
+        self.assertIn("| `behind` | `main` | 1 (`origin/main`) |", self.read("index/blind-spots.md"))
+
+    def test_settings_with_a_value_are_not_blind_spots(self) -> None:
+        self.repo("w", {
+            "s.py": 'import os\nclass S:\n    A_URL: str = ""\n    ORDERS_ENDPOINT: str = "/v1/orders"\nB = os.getenv("B_URL", "https://b.shop.io")\nLIST_URL = "x"\n',
+            "deploy/d.yaml": "env:\n  - name: A_URL\n    value: http://a.shop.io\n  - name: C_URL\n    valueFrom:\n      secretKeyRef: {name: s, key: c}\n",
+            ".env.example": "D_URL=http://localhost:3000\n",
+        })
+        self.build()
+        keys = re.findall(r"`([A-Z_]+)` \(", self.read("index/blind-spots.md"))
+        self.assertEqual(keys, ["C_URL", "D_URL"])
+
+    def test_table_files_and_names_passed_through_settings(self) -> None:
+        self.repo("api", {
+            "m.sql": "CREATE TABLE stock_items (id int);\n",
+            "seed.sql": "INSERT INTO a_first (id) VALUES (1) ON DUPLICATE KEY UPDATE id = 1;\nINSERT INTO stock_items (id) VALUES (1);\n",
+        })
+        self.repo("reader", {"q.py": 'Q = "SELECT * FROM stock_items WHERE id = 1"\n'})
+        self.repo("by-setting", {"settings.py": 'TABLE = "stock_items"\n', "notes.py": "# stock_items\n"})
+        self.build()
+        text = self.query("stock_items")
+        self.assertIn("## Written by\n- api: seed.sql:2", text)
+        self.assertIn("## Read by\n- reader: q.py:1", text)
+        self.assertRegex(text, r"## Named without SQL.*\n- by-setting: settings\.py:1\n")
+
+    def test_newer_commits_add_only_what_the_map_lacks(self) -> None:
+        sql = 'Q = "SELECT * FROM stock_items WHERE id = 1"\n'
+        self.repo("api", {"m.sql": "CREATE TABLE stock_items (id int);\n"})
+        self.repo("w", {"old.py": sql})
+        self.make_stale("w", {"new.py": sql, "notes.md": "stock_items\n", "other.py": "stock_items_v2 = 1\n"})
+        self.build()
+        newer = self.query("stock_items").split("## Not covered")[1]
+        self.assertEqual(re.findall(r"- w at origin/main: (\S+):\d+", newer), ["new.py"])
+        self.git("w", "update-ref", "-d", "refs/remotes/origin/main")
+        self.assertIn("Could not search: w origin/main", self.query("stock_items"))
+
+    def test_newer_commits_never_show_file_contents_or_env_files(self) -> None:
+        line = "ORDERS_URL=https://bob:hunter2@api.shop.io/v1\n"
+        self.repo("api", {"openapi.json": '{"openapi": "3.0.0", "servers": [{"url": "https://api.shop.io"}], "paths": {"/v1/orders": {}}}'})
+        self.repo("w", {"a.py": "x = 1\n"})
+        self.make_stale("w", {"conf.yaml": line, ".env": line, "deploy/.env.prod": line, "tests/t.py": line, "vendor/v.py": line})
+        self.build(services={"api": {"hosts": ["api.shop.io"]}})
+        out = self.query("api")
+        self.assertEqual(re.findall(r"- w at origin/main: (.+)", out), ["conf.yaml:1"])
+        self.assertNotIn("hunter2", out)
+
+    def test_map_kept_outside_the_workspace_behind_a_symlink(self) -> None:
+        self.repo("api", {"m.sql": "CREATE TABLE stock_items (id int);\n"})
+        (self.ws.parent / "deep/er").mkdir(parents=True)
+        (self.ws.parent / "link").symlink_to(self.ws.parent / "deep/er")
+        self.build(output_dir=str(self.ws.parent / "link"))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(main(["query", "stock_items", "--map", str(self.ws.parent / "link")]), 0)
+        self.assertIn("- api: m.sql:1", out.getvalue())
+
+    def test_lookup_from_inside_a_repo_and_unknown_names(self) -> None:
+        self.repo("api", API)
+        self.assertIn("no built map", self.query("api", code=2))
+        self.build()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch("polyrepo_map.cli.Path.cwd", return_value=self.ws / "api/app"):
+            self.assertEqual(main(["query", "API"]), 0)
+        self.assertIn("# api:", out.getvalue())
+        self.assertNotIn("HEAD moved", out.getvalue())
+        self.git("api", "commit", "-q", "--allow-empty", "-m", "more")
+        self.assertIn("HEAD moved since then in: api", self.query("api"))
+        self.assertIn("similar: api", self.query("ap", code=1))
+
+
 class TestUntrustedRepos(Workspace):
     def test_path_values_from_the_caller_are_not_written(self) -> None:
         self.repo("api", {"m.py": 'router = APIRouter()\n@router.get("/hooks/deliver/{token}")\ndef a(): ...\n@router.get("/hooks/verify/{token}")\ndef b(): ...\n'})
@@ -257,13 +365,24 @@ class TestUntrustedRepos(Workspace):
         self.build()
         self.assertEqual([p.name for p in marks.glob("ran-*")], [])
 
+    def test_searching_newer_commits_runs_no_program_from_the_repo(self) -> None:
+        mark = self.ws.parent / "ran-textconv"
+        self.repo("api", {"m.sql": "CREATE TABLE stock_items (id int);\n"})
+        self.repo("w", {"a.py": "x = 1\n"})
+        TestQuery.make_stale(self, "w", {"b.py": "stock_items = 1\n", ".gitattributes": "*.py diff=evil\n"})
+        self.git("w", "config", "diff.evil.textconv", f"touch {mark}; cat")
+        self.git("w", "config", "core.pager", f"touch {mark}; cat")
+        self.build()
+        self.assertIn("b.py:1", TestQuery.query(self, "stock_items"))
+        self.assertFalse(mark.exists())
+
     def test_only_content_free_git_commands_are_used(self) -> None:
         self.repo("w", {"a.py": "x = 1\n"})
         self.write("w/a.py", "x = 2\n")
         with mock.patch("polyrepo_map.scanner.subprocess.check_output", wraps=subprocess.check_output) as run:
             self.build()
-        used = {next(a for a in c.args[0] if a in ("ls-files", "rev-parse", "diff", "status", "config")) for c in run.call_args_list}
-        self.assertEqual(used, {"ls-files", "rev-parse"})
+        used = {next(a for a in c.args[0] if a in ("ls-files", "rev-parse", "rev-list", "diff", "status", "config")) for c in run.call_args_list}
+        self.assertLessEqual(used, {"ls-files", "rev-parse", "rev-list"})
         for c in run.call_args_list:
             self.assertEqual(c.kwargs["env"]["GIT_ALLOW_PROTOCOL"], "")
 

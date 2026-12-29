@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Dict, List, Set
 
 from polyrepo_map.config import SysmapConfig
-from polyrepo_map.scanner import iter_source_files, list_repo_files, run_git
+from polyrepo_map.scanner import iter_source_files, list_repo_files, run_git, upstream_gap
 
 DATASTORE_PATTERNS = {
     "MySQL": re.compile(r"(?:\b(?:pymysql|aiomysql|mysqlclient|mysql2|MYSQL_HOST|MYSQL_DB|event_outbox)\b|go-sql-driver/mysql|provider\s*=\s*\"mysql\")"),
@@ -148,6 +148,7 @@ def inspect_services(cfg: SysmapConfig) -> List[dict]:
             **svc,
             "branch": branch or "-",
             "sha": sha or "-",
+            "gap": upstream_gap(repo) if svc["is_git"] else {"behind": [], "fetched": "-"},
             "file_count": len(listing.files),
             "file_source": listing.source,
             "untracked": listing.untracked,

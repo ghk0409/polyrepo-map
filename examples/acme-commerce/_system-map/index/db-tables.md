@@ -1,6 +1,6 @@
 # Database Table Access & Migration Ownership (`index/db-tables.md`)
 
-> Auto-generated: `2026-12-29 14:43` (`polyrepo-map`)
+> Auto-generated: `2026-12-29 15:07` (`polyrepo-map`)
 > Static scan of SQL files, Prisma, TypeORM, SQLAlchemy, JPA, Alembic, and SQL literals. Verify with `rg <table>` before schema changes.
 
 ## 1. Shared Tables (2+ repos: **1**)

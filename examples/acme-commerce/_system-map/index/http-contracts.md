@@ -1,6 +1,6 @@
 # HTTP, OpenAPI, gRPC Contracts & Frontend Proxies (`index/http-contracts.md`)
 
-> Auto-generated: `2026-12-29 14:43` (`polyrepo-map`)
+> Auto-generated: `2026-12-29 15:07` (`polyrepo-map`)
 > Security: `.env` values are never read; webhook/token URL paths are stripped.
 
 ## Cross-Repo HTTP Calls
