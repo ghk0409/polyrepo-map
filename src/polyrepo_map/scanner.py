@@ -54,19 +54,15 @@ LOCAL_IGNORED_HOSTS = {
 
 
 # A scanned repo's own .git/config can name programs for Git to run. Reading a map must not run them.
-SAFE_GIT_OPTIONS = ("-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", "-c", "diff.autoRefreshIndex=false")
-SAFE_GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
-
-
-def _disabled_filters(repo: Path) -> List[str]:
-    """Options that switch off every configured clean/process filter (Git LFS included)."""
-    options: List[str] = []
-    names = run_git(repo, ["config", "-z", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process|required)$"])
-    for driver in sorted({key.rsplit(".", 1)[0] for key in names.split("\0") if key}):
-        if "=" in driver or "\n" in driver:
-            raise ValueError("filter name cannot be overridden safely")
-        options += ["-c", f"{driver}.clean=", "-c", f"{driver}.process=", "-c", f"{driver}.required=false"]
-    return options
+# Beyond these options, only call Git commands that never compare or convert file contents: `diff` and
+# `status` run the repo's clean/process filters, and switching those off one by one is easy to get wrong.
+SAFE_GIT_OPTIONS = ("-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}")
+SAFE_GIT_ENV = {
+    "GIT_OPTIONAL_LOCKS": "0",
+    "GIT_NO_LAZY_FETCH": "1",
+    "GIT_ALLOW_PROTOCOL": "",  # no transport at all, also on Git versions without GIT_NO_LAZY_FETCH
+    "GIT_TERMINAL_PROMPT": "0",
+}
 
 
 def run_git(repo: Path, args: Sequence[str], timeout: int = 5) -> str:
@@ -95,7 +91,7 @@ class RepoListing:
 
     files: Tuple[str, ...]  # repo-relative POSIX paths, sorted
     source: str  # "git" (tracked files) or "walk" (filesystem fallback)
-    uncommitted: int  # new + modified files; new ones are not in `files` unless include_untracked
+    untracked: int  # new files Git does not know yet; left out of `files` unless include_untracked
 
 
 _LISTINGS: Dict[Path, RepoListing] = {}
@@ -111,16 +107,6 @@ def reset_listings(include_untracked: bool = False) -> None:
 
 def _git_lines(repo: Path, args: Sequence[str]) -> List[str]:
     return [ln for ln in run_git(repo, args, timeout=30).split("\0") if ln]
-
-
-def _modified_files(repo: Path) -> List[str]:
-    """Tracked files that differ from HEAD. Comparing contents is where Git would run filters."""
-    try:
-        filters = _disabled_filters(repo)
-    except ValueError:
-        return []
-    # Submodules run their own Git process that our options do not reach
-    return _git_lines(repo, [*filters, "diff", "--name-only", "--relative", "--no-ext-diff", "--ignore-submodules=all", "-z", "HEAD"])
 
 
 def _walk_files(repo: Path) -> List[str]:
@@ -145,18 +131,16 @@ def list_repo_files(repo: Path) -> RepoListing:
     source = "git"
     files = _git_lines(repo, ["ls-files", "-z"])
     untracked = _git_lines(repo, ["ls-files", "-z", "--others", "--exclude-standard"])
-    uncommitted = 0
     if files:
-        uncommitted = len(set(untracked) | set(_modified_files(repo)))
         if _INCLUDE_UNTRACKED:
             files = files + untracked
     elif untracked:
         # Fresh repo without a first commit: show its files rather than an empty map
-        files, uncommitted = untracked, len(untracked)
+        files = untracked
     else:
         source, files = "walk", _walk_files(repo)
 
-    listing = RepoListing(tuple(sorted(set(files))), source, uncommitted)
+    listing = RepoListing(tuple(sorted(set(files))), source, len(untracked))
     _LISTINGS[repo] = listing
     return listing
 

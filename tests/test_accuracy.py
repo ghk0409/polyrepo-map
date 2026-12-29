@@ -12,6 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Dict, List
+from unittest import mock
 
 from polyrepo_map.cli import main
 
@@ -71,7 +72,7 @@ class TestFileSelection(Workspace):
         self.write("worker/new.py", ghost)
         self.build(exclude_dirs=["_system-map", "lib"])
         self.assertEqual(self.shared_tables(), [])
-        self.assertIn("(1 uncommitted)", self.read("index/services.md"))
+        self.assertIn("(1 untracked)", self.read("index/services.md"))
 
         self.build(exclude_dirs=["_system-map", "lib"], include_untracked=True)
         self.assertEqual(self.shared_tables(), ["ghost_ledger"])
@@ -255,7 +256,16 @@ class TestUntrustedRepos(Workspace):
         self.write("w/b.txt", "changed\n")
         self.build()
         self.assertEqual([p.name for p in marks.glob("ran-*")], [])
-        self.assertIn("(2 uncommitted)", self.read("index/services.md"))
+
+    def test_only_content_free_git_commands_are_used(self) -> None:
+        self.repo("w", {"a.py": "x = 1\n"})
+        self.write("w/a.py", "x = 2\n")
+        with mock.patch("polyrepo_map.scanner.subprocess.check_output", wraps=subprocess.check_output) as run:
+            self.build()
+        used = {next(a for a in c.args[0] if a in ("ls-files", "rev-parse", "diff", "status", "config")) for c in run.call_args_list}
+        self.assertEqual(used, {"ls-files", "rev-parse"})
+        for c in run.call_args_list:
+            self.assertEqual(c.kwargs["env"]["GIT_ALLOW_PROTOCOL"], "")
 
     def test_hostile_text_does_not_stall_the_patterns(self) -> None:
         pad = " " * 60

@@ -137,7 +137,7 @@ The map is a static scan. It tells you where to look; it does not prove what hap
 
 - **Every HTTP row lists the file and line behind it.** Open it before relying on the row.
 - **A missing row does not mean there is no dependency.** For security or impact analysis, confirm in the source and on the branch you deploy.
-- **Only files tracked by Git are read**, from the branch you have checked out. Ignored files, submodules, and new uncommitted files are left out; `index/services.md` shows how many files are uncommitted. Directories without Git are read in full.
+- **Only files tracked by Git are read**, from the branch you have checked out. Ignored files, submodules, and untracked files are left out; `index/services.md` shows how many untracked files each repo has. Directories without Git are read in full.
 
 **Accuracy check.** On the public [Sock Shop](https://github.com/microservices-demo) polyrepo (8 service repos and 1 deployment repo, read by hand first), 4 of the 6 HTTP links between services were found and none were invented. It also reported the load test in the deployment repo that calls `front-end`, which is real. The 2 missed links (`orders` → `payment`, `orders` → `shipping`) build their address in Java at runtime.
 
