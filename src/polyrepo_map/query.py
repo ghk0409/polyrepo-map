@@ -90,23 +90,22 @@ def _load(path: Path) -> Optional[dict]:
 def find_data(start: Path) -> Optional[Path]:
     """Look in `start`, then in the `_system-map/` of it and each parent, so it works from inside any repo.
 
-    A scanned repo can hold a `_system-map/` of its own, and must not replace the workspace's map with it. So the
-    outermost map wins over one inside a repo it scanned, and a map found this way only describes its own directory.
+    A repo can hold a `_system-map/` of its own, and must not replace the workspace's map with it. So the outermost
+    map that covers `start` wins, and it may only describe its own directory. Use `--map` for a nested workspace.
     """
     if (start / DATA_FILE).is_file():
         return start / DATA_FILE
-    found, scanned = None, []
     for d in (*reversed(start.parents), start):
         path = d / "_system-map" / DATA_FILE
-        if not path.is_file() or any(d.is_relative_to(r) for r in scanned):
+        if not path.is_file():
             continue
         data = _load(path)
         if data is None or data["version"] != DATA_VERSION:
             return path  # run_query says to rebuild it; a map further in must not quietly take over
         root = Path(data["workspace_root"])
-        if root.is_relative_to(d):
-            found, scanned = path, [*scanned, *((root / rel).resolve() for rel in data["repos"])]
-    return found
+        if root.is_relative_to(d) and start.is_relative_to(root):
+            return path
+    return None
 
 
 def _newer_refs(data: dict, pattern: str, skip: Sequence[str] = (), known: Optional[Dict[str, Set[str]]] = None) -> List[str]:
