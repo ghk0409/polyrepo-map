@@ -5,17 +5,74 @@
 ![Dependencies: Zero](https://img.shields.io/badge/dependencies-zero%20(stdlib)-brightgreen)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-**Zero-LLM, zero-dependency cross-repo system map & contract index generator for AI coding agents.**
+**A map of how your repos connect, so AI coding agents stop searching all of them again in every session.**
 
 [한국어 README](README.ko.md)
 
-When you work across multiple interconnected repositories (microservices, BFF frontends, async workers, GitOps infra), AI coding agents (Claude Code, Codex, Antigravity, Cursor) burn thousands of tokens re-scanning sibling repos every session—and still miss runtime seams that static AST parsers cannot follow.
+When one product is split across many repos, an agent asked "who calls this API?" or "who writes this table?" has to search every repo, and does it again in the next session. `polyrepo-map` scans your local checkouts once, in seconds, and keeps the answers as Markdown files that both people and agents can read:
 
-`polyrepo-map` scans your local workspace in seconds with **$0 LLM token cost** and outputs a **2-tier Markdown map** built specifically for AI agents and engineers:
+- which repo calls which over HTTP
+- which repos share a database table
+- who publishes and who receives each event
+- which manifests deploy each service
 
-1. **`SYSTEM_MAP.md`** (~60–100 lines) — Auto-generated Mermaid topology + Quick Router + active service table. Cheap enough to read at the start of every session.
-2. **`index/*.md`** — Detailed contract indices queried on-demand via `rg` / `grep`.
-3. **`flows/*.md`** — Short (15–35 line) cross-repo flow notes distilled across sessions so agents never re-investigate the same end-to-end flow twice.
+Agents then ask for just the part they need with `polyrepo-map query`. Each answer lists the files behind it, and names the places the scan could not check.
+
+It runs locally, calls no LLM, and needs only Python 3.11+. It helps most when you work with coding agents across several service repos. In a monorepo, or with two or three repos, plain search is usually enough.
+
+---
+
+## Quick Start
+
+You need Python 3.11+ and [uv](https://docs.astral.sh/uv/). The package is not on PyPI yet, so install it from GitHub:
+
+```bash
+uv tool install git+https://github.com/ghk0409/polyrepo-map
+# or: pip install git+https://github.com/ghk0409/polyrepo-map
+```
+
+Point it at the folder that holds your repos:
+
+```bash
+polyrepo-map init /path/to/workspace                 # finds the Git repos and writes _system-map/sysmap.json
+polyrepo-map build /path/to/workspace/_system-map    # scans them and writes the map
+```
+
+Then teach your agent to use it:
+
+```bash
+polyrepo-map install-skill --target claude           # agents (default) | claude | codex | cursor | all
+```
+
+This installs [`SKILL.md`](skills/polyrepo-map/SKILL.md), which tells the agent to run `polyrepo-map query` first and when to stop searching. Your service repos are never modified.
+
+### Ask one question
+
+```bash
+polyrepo-map query orders-nestjs             # callers, calls, shared tables, events, deployment files
+polyrepo-map query orders-nestjs --callers   # one section only
+polyrepo-map query commerce_orders           # who declares, writes, and reads a table, with file and line
+polyrepo-map query order.created             # producers and consumers of a topic or event
+```
+
+It works from any directory inside the workspace; elsewhere, pass `--map /path/to/workspace`. If a checkout is behind commits you already fetched, the newer commits are searched as well.
+
+### Try it on the example first
+
+```bash
+git clone https://github.com/ghk0409/polyrepo-map
+cd polyrepo-map/examples/acme-commerce
+polyrepo-map build _system-map
+polyrepo-map query orders-nestjs
+```
+
+### What gets written
+
+| File | Contents |
+|---|---|
+| `SYSTEM_MAP.md` | One-page overview: diagram, service list, and where to look for each task |
+| `index/*.md` | Full tables for HTTP calls, database tables, events, deployments, packages, and blind spots |
+| `flows/*.md` | Short notes on end-to-end flows, written by you or your agent. A rebuild never changes them |
 
 ---
 
@@ -81,59 +138,8 @@ flowchart LR
 | AST Knowledge Graph | Graphify, CodeGraph | Deep call graphs inside a large single repo | Cannot follow HTTP/BFF proxies, shared DB tables, DB outbox, Kafka topics, or GitOps manifests across separate repos |
 | LLM Doc Generators | RepoSwarm, repo-map | High-level narrative summaries | Token cost on every refresh, latency, hallucination risk |
 | Context Bundlers | Repomix | Packs raw source files into one prompt | Increases context size instead of routing to the exact seam |
+| Cross-repo contract graph | [Code System Graph](https://github.com/dertin/code-system-graph), [Ariadne](https://github.com/whyy9527/ariadne) | Closest to this project: map contracts between repos and serve them to agents | Contracts live in a stored graph you query through a tool, not in Markdown files you can read and review |
 | **`polyrepo-map`** | This project | **Zero-LLM, stdlib-only, 2-tier runtime seam index** | Built for cross-repo contracts; pair with `rg` or LSP for intra-file edits |
-
----
-
-## Quick Start
-
-### Run immediately with `uvx` (zero install)
-
-```bash
-# Once published on PyPI:
-uvx polyrepo-map init /path/to/your-workspace
-uvx polyrepo-map build /path/to/your-workspace/_system-map/sysmap.json
-
-# Or directly from GitHub right now:
-uvx --from git+https://github.com/ghk0409/polyrepo-map polyrepo-map init /path/to/your-workspace
-uvx --from git+https://github.com/ghk0409/polyrepo-map polyrepo-map build /path/to/your-workspace/_system-map/sysmap.json
-```
-
-### Or install with `pip` / `uv tool`
-
-```bash
-uv tool install polyrepo-map
-# or: pip install polyrepo-map
-# or from GitHub: pip install git+https://github.com/ghk0409/polyrepo-map.git
-```
-
-### Install the bundled AI Agent Skill (`SKILL.md`)
-
-Teach Claude Code, Codex, Antigravity, or Cursor to read `SYSTEM_MAP.md` first and distill new cross-repo flows into `flows/`:
-
-```bash
-# Installs to ~/.agents/skills/polyrepo-map/SKILL.md (default)
-polyrepo-map install-skill
-
-# Or target specific agents: agents | claude | codex | cursor | all
-polyrepo-map install-skill --target claude
-polyrepo-map install-skill --target all
-```
-
-You can also inspect or copy [`skills/polyrepo-map/SKILL.md`](skills/polyrepo-map/SKILL.md) directly.
-
-### Ask one question
-
-After a build, get only the part you need instead of reading the index files:
-
-```bash
-polyrepo-map query orders-nestjs             # callers, calls, shared tables, events, deployment files
-polyrepo-map query orders-nestjs --callers   # one section only
-polyrepo-map query commerce_orders           # who declares, writes, and reads a table, with file and line
-polyrepo-map query order.created             # producers and consumers of a topic or event
-```
-
-It works from any directory inside the workspace; elsewhere, pass `--map /path/to/workspace`. Each answer also lists what the scan could not see, so an agent checks those places instead of searching every repo again. If a checkout is behind commits you already fetched, the newer commits are searched as well.
 
 ---
 
