@@ -1,6 +1,6 @@
 # Async Event, Outbox & Broker Contracts (`index/event-contracts.md`)
 
-> Auto-generated: `2026-12-29 15:07` (`polyrepo-map`)
+> Auto-generated: `2026-12-29 23:11` (`polyrepo-map`)
 
 ## Auto-Detected Broker Topics & Queues (NestJS / Kafka / RabbitMQ / BullMQ)
 

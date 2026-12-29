@@ -29,6 +29,37 @@ NOT_A_SERVICE = {
 OWN_HOST_KEYS = {"APP_HOST", "SERVER_HOST", "HTTP_HOST", "WEB_HOST", "APP_URL", "MASTER_ADDR"}
 
 
+# `"http://" + host` or `f"http://{host}"`: the target is only known at runtime
+ASSEMBLED_RE = re.compile(r"\b(?:https?|grpc)://(?=[\"'`]|\$?\{|%s)")
+# `url.startsWith("http://")` checks an address, and an import names a package
+NOT_ASSEMBLED_RE = re.compile(r"(?:starts_?with|includes|has_?prefix|indexOf|matches|replace|strip|trim)\w*\(", re.I)
+IMPORT_RE = re.compile(r"^\s*(?:import|from|export)\b|\brequire\(")
+
+
+def _assembled_calls(svc: dict, names: Dict[str, str]) -> List[dict]:
+    """Repos this one names as a plain string while it also builds an address at runtime: maybe a call the scan missed.
+
+    `names` maps each short host name to the repo that owns it.
+    """
+    if not names:
+        return []
+    name_re = re.compile(r"[\"'`](" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + r")[\"'`]")
+    built_at, named = "", {}
+    for p in iter_source_files(svc["path"], CODE_EXTS):
+        rel = p.relative_to(svc["path"])
+        if not is_runtime_source(rel):
+            continue
+        for n, line in enumerate(p.read_text("utf-8", "ignore").splitlines(), 1):
+            if len(line) > 2000 or line.lstrip().startswith(COMMENT_PREFIXES):
+                continue
+            if not built_at and ASSEMBLED_RE.search(line) and not NOT_ASSEMBLED_RE.search(line):
+                built_at = f"{rel.as_posix()}:{n}"
+            if not IMPORT_RE.search(line):
+                for name in name_re.findall(line):
+                    named.setdefault(names[name], f"{rel.as_posix()}:{n}")
+    return [{"from": svc["rel"], "to": to, "at": at, "built_at": built_at} for to, at in sorted(named.items())] if built_at else []
+
+
 def _is_remote(host: str) -> bool:
     host = host.lower()
     return host not in LOCAL_IGNORED_HOSTS and host not in ("true", "false", "null", "none")
@@ -70,16 +101,22 @@ def _unresolved_keys(repo: Path) -> List[Tuple[str, str]]:
 
 def extract_blind_spots(cfg: SysmapConfig, services: List[dict], http_data: dict) -> dict:
     served = {h["rel"] for h in http_data["services"] if h["route_count"] > 0}
-    unresolved = []
+    linked = {(ln["from"], ln["to"]) for ln in (*http_data["links"], *http_data.get("weak_links", []))}
+    frontends = {s["rel"] for s in services if s["is_frontend_only"]}
+    names = {h: rel for rel, hosts in http_data["known_hosts"].items() if rel not in frontends for h in hosts if "." not in h}
+    unresolved, assembled = [], []
     for svc in services:
         if svc["rel"] in cfg.infra_repos:
             continue
+        others = {h: rel for h, rel in names.items() if rel != svc["rel"] and (svc["rel"], rel) not in linked}
+        assembled += _assembled_calls(svc, others)
         keys = _unresolved_keys(svc["path"])
         if keys:
             unresolved.append({"repo": svc["rel"], "keys": [{"key": k, "at": loc} for k, loc in keys]})
     return {
         "unresolved": unresolved,
         "weak_links": http_data.get("weak_links", []),
+        "assembled": assembled,
         "stale": [{"repo": s["rel"], "branch": s["branch"], **s["gap"]} for s in services if s["gap"]["behind"]],
         "no_address": sorted(r for r in served if not any("." in h for h in http_data["known_hosts"].get(r, []))),
     }

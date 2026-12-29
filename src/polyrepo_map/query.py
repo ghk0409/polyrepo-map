@@ -13,7 +13,7 @@ from polyrepo_map.config import SysmapConfig
 from polyrepo_map.scanner import grep_ref, run_git
 
 DATA_FILE = ".polyrepo-map.json"  # hidden, so `rg` over the map directory does not return it
-DATA_VERSION = 1
+DATA_VERSION = 2
 SECTIONS = ("callers", "calls", "tables", "events", "deploy")
 MAX_FILES = 8
 MAX_NEWER = 5
@@ -60,6 +60,7 @@ def build_data(
         "tables": db_data["tables"],
         "events": events,
         "deploy": deploy,
+        "infra_repos": cfg.infra_repos,
         "blind": blind,
     }
 
@@ -143,6 +144,9 @@ def _callers(data: dict, rel: str) -> List[str]:
     for ln in data["blind"]["weak_links"]:
         if ln["to"] == rel:
             out.append(f"- {ln['from']}: one shared path only, {ln['sample_paths'][0]} ({ln['evidence'][0].removeprefix(ln['from'] + '/')})")
+    for a in data["blind"]["assembled"]:
+        if a["to"] == rel:
+            out.append(f"- {a['from']}: names {rel} ({a['at']}) and builds an address at runtime ({a['built_at']}), so it may call it")
     unknown = [u for u in data["blind"]["unresolved"] if u["repo"] != rel and u["repo"] not in callers]
     if unknown:
         out.append("- These read an address whose value is not in the repo, so the target is unknown:")
@@ -172,6 +176,9 @@ def _calls(data: dict, rel: str) -> List[str]:
     for ln in data["blind"]["weak_links"]:
         if ln["from"] == rel:
             out.append(f"- [unsure] {ln['to']}: serves one path used here, {ln['sample_paths'][0]} ({ln['evidence'][0]})")
+    for a in data["blind"]["assembled"]:
+        if a["from"] == rel:
+            out.append(f"- [unsure] {a['to']}: named here ({a['at']}), and an address is built at runtime ({a['built_at']})")
     for u in data["blind"]["unresolved"]:
         if u["repo"] == rel:
             out.append("- [unknown target] " + ", ".join(f"{k['key']} ({k['at']})" for k in u["keys"]))
@@ -204,6 +211,8 @@ def _repo_events(data: dict, rel: str) -> List[str]:
 
 
 def _repo_deploy(data: dict, rel: str) -> List[str]:
+    if not data["infra_repos"]:
+        return ["## Deployment manifests in infra repos: not searched", "- `infra_repos` in sysmap.json is empty. Add the repo that holds your manifests and rebuild."]
     files = data["deploy"].get(rel, [])
     return [f"## Deployment manifests in infra repos ({len(files)})", *(f"- {f}" for f in files)] if files else ["## Deployment manifests in infra repos (0)", "- none found"]
 

@@ -1,6 +1,6 @@
 # Central GitOps & Infrastructure Deployments (`index/infra-deployments.md`)
 
-> Auto-generated: `2026-12-29 15:07` (`polyrepo-map`)
+> Auto-generated: `2026-12-29 23:11` (`polyrepo-map`)
 > SOPS encrypted files (`.enc.yaml`) are skipped.
 
 ## `platform-infra`

@@ -1,6 +1,6 @@
 # Acme Commerce Cross-Repo System Map (`SYSTEM_MAP.md`)
 
-> Auto-generated: `2026-12-29 15:07` | Refresh: `polyrepo-map build examples/acme-commerce/_system-map/sysmap.json`
+> Auto-generated: `2026-12-29 23:11` | Refresh: `polyrepo-map build examples/acme-commerce/_system-map/sysmap.json`
 > Read this map first to locate cross-repo seams in seconds. Query `index/*.md` with `rg` for details.
 
 ## 1. Topology Overview
