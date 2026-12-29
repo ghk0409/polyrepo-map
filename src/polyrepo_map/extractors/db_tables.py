@@ -119,7 +119,7 @@ DDL_SQL_RE = re.compile(
 )
 SQL_HINT_RE = re.compile(r"\b(SELECT|INSERT|UPDATE|DELETE|CREATE\s+TABLE|ALTER\s+TABLE)\b", re.I)
 # A schema or database name filled in at runtime: f"{db}.orders", `${schema}`.orders
-DYNAMIC_SCHEMA_RE = re.compile(r"[\"`]?\s*(?:__EXPR__|\$\{[^}]*\})\s*[\"`]?\s*\.\s*(?=[\"`]?[a-zA-Z_])")
+DYNAMIC_SCHEMA_RE = re.compile(r"[\"`]?(?:__EXPR__|\$\{[^}]*\})[\"`]?\.(?=[\"`]?[a-zA-Z_])")
 CTE_RE = re.compile(r"\b(?:WITH|,)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+AS\s*\(", re.I)
 
 

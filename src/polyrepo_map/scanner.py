@@ -53,10 +53,27 @@ LOCAL_IGNORED_HOSTS = {
 }
 
 
+# A scanned repo's own .git/config can name programs for Git to run. Reading a map must not run them.
+SAFE_GIT_OPTIONS = ("-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", "-c", "diff.autoRefreshIndex=false")
+SAFE_GIT_ENV = {"GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
+
+
+def _disabled_filters(repo: Path) -> List[str]:
+    """Options that switch off every configured clean/process filter (Git LFS included)."""
+    options: List[str] = []
+    names = run_git(repo, ["config", "-z", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process|required)$"])
+    for driver in sorted({key.rsplit(".", 1)[0] for key in names.split("\0") if key}):
+        if "=" in driver or "\n" in driver:
+            raise ValueError("filter name cannot be overridden safely")
+        options += ["-c", f"{driver}.clean=", "-c", f"{driver}.process=", "-c", f"{driver}.required=false"]
+    return options
+
+
 def run_git(repo: Path, args: Sequence[str], timeout: int = 5) -> str:
     try:
         out = subprocess.check_output(
-            ["git", "-C", str(repo), *args],
+            ["git", *SAFE_GIT_OPTIONS, "-C", str(repo), *args],
+            env={**os.environ, **SAFE_GIT_ENV},
             stderr=subprocess.DEVNULL,
             timeout=timeout,
         )
@@ -96,6 +113,16 @@ def _git_lines(repo: Path, args: Sequence[str]) -> List[str]:
     return [ln for ln in run_git(repo, args, timeout=30).split("\0") if ln]
 
 
+def _modified_files(repo: Path) -> List[str]:
+    """Tracked files that differ from HEAD. Comparing contents is where Git would run filters."""
+    try:
+        filters = _disabled_filters(repo)
+    except ValueError:
+        return []
+    # Submodules run their own Git process that our options do not reach
+    return _git_lines(repo, [*filters, "diff", "--name-only", "--relative", "--no-ext-diff", "--ignore-submodules=all", "-z", "HEAD"])
+
+
 def _walk_files(repo: Path) -> List[str]:
     found: List[str] = []
     for cur, dirs, files in os.walk(repo):
@@ -120,8 +147,7 @@ def list_repo_files(repo: Path) -> RepoListing:
     untracked = _git_lines(repo, ["ls-files", "-z", "--others", "--exclude-standard"])
     uncommitted = 0
     if files:
-        modified = _git_lines(repo, ["diff", "--name-only", "--relative", "-z", "HEAD"])
-        uncommitted = len(set(untracked) | set(modified))
+        uncommitted = len(set(untracked) | set(_modified_files(repo)))
         if _INCLUDE_UNTRACKED:
             files = files + untracked
     elif untracked:

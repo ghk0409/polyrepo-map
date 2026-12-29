@@ -32,7 +32,7 @@ ENV_HOST_RE = re.compile(
 )
 # Kubernetes splits the same thing over two lines: `- name: ORDERS_ADDR` / `value: orders:8080`
 K8S_ENV_RE = re.compile(
-    r"name:\s*[\"']?[A-Z][A-Z0-9_]*(?:_HOST|_HOSTNAME|_ADDR|_ADDRESS|_ENDPOINT|_URL|_URI|_SERVICE)[\"']?\s*\n\s*value:\s*[\"']?"
+    r"name:\s*[\"']?[A-Z][A-Z0-9_]*(?:_HOST|_HOSTNAME|_ADDR|_ADDRESS|_ENDPOINT|_URL|_URI|_SERVICE)[\"']?[ \t]*\n[ \t]*value:[ \t]*[\"']?"
     r"([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::\d+)?[\"']?\s*$",
     re.M,
 )
@@ -60,13 +60,22 @@ def _yaml_docs(txt: str) -> List[str]:
 
 
 def _doc_name(doc: str) -> Optional[str]:
-    m = re.search(r"^metadata:\s*\n(?:[ \t]+.*\n)*?[ \t]+name:\s*[\"']?([a-z0-9][a-z0-9.-]*)", doc + "\n", re.M)
-    return m.group(1) if m else None
+    inside = False
+    for line in doc.splitlines():
+        if not line[:1].isspace():
+            if inside and line:
+                return None
+            inside = inside or line.rstrip() == "metadata:"
+        elif inside:
+            m = re.match(r"name:[ \t]*[\"']?([a-z0-9][a-z0-9.-]*)", line.lstrip())
+            if m:
+                return m.group(1)
+    return None
 
 
 def _compose_built_services(txt: str) -> Set[str]:
     """Compose services built from this repo. Services that only pull an image (db, redis) are not ours."""
-    m = re.search(r"^services:\s*\n((?:[ \t]+.*\n|\s*\n)*)", txt + "\n", re.M)
+    m = re.search(r"^services:[ \t]*\n((?:[ \t][^\n]*\n|\n)*)", txt + "\n", re.M)
     if not m:
         return set()
     blocks = re.split(r"^(?=  [\"']?[A-Za-z0-9_.-]+[\"']?:\s*$)", m.group(1), flags=re.M)
@@ -195,25 +204,30 @@ class _RouteIndex:
         self._routes[rel] = table
         self._mounts[rel] = sorted({_segments(m) for m in mounts} - {()})
 
-    def _serves(self, rel: str, segs: Tuple[str, ...], fixed: Tuple[str, ...] = (), mounts_left: int = 2) -> bool:
-        """True when `rel` has a route for `segs` that agrees on enough literal text.
+    def _match(self, rel: str, segs: Tuple[str, ...], fixed: Tuple[str, ...] = (), mounts_left: int = 2) -> Optional[Tuple[str, ...]]:
+        """Return the route template of `rel` that serves `segs`, if it agrees on enough literal text.
 
         A catch-all such as `/{kind}/{id}` accepts every path, so parameters never count as agreement.
         `fixed` holds the literal segments already matched by a mount prefix.
         """
         table = self._routes[rel]
-        for first in {segs[0], "{}"}:
-            for route in table.get((len(segs), first), ()):
+        for first in (segs[0], "{}"):
+            for route in sorted(table.get((len(segs), first), ())):
                 if all(a == b or b == "{}" for a, b in zip(segs, route)) and _is_specific(fixed + route):
-                    return True
+                    return fixed + route
         # Routers are often mounted under a prefix declared in another file, at most two deep
-        return mounts_left > 0 and any(
-            len(m) < len(segs) and segs[: len(m)] == m and self._serves(rel, segs[len(m):], fixed + m, mounts_left - 1)
-            for m in self._mounts[rel]
-        )
+        if mounts_left > 0:
+            for m in self._mounts[rel]:
+                if len(m) < len(segs) and segs[: len(m)] == m:
+                    found = self._match(rel, segs[len(m):], fixed + m, mounts_left - 1)
+                    if found:
+                        return found
+        return None
 
-    def owners(self, segs: Tuple[str, ...]) -> Set[str]:
-        return {rel for rel in self._routes if self._serves(rel, segs)}
+    def owners(self, segs: Tuple[str, ...]) -> Dict[str, Tuple[str, ...]]:
+        """Map each repo that serves `segs` to its route template."""
+        found = {rel: self._match(rel, segs) for rel in self._routes}
+        return {rel: route for rel, route in found.items() if route}
 
 
 def _is_runtime_source(rel: Path) -> bool:
@@ -271,7 +285,7 @@ def extract_http_links(cfg: SysmapConfig, services: List[dict], http_data: dict,
     host_hits: Dict[Tuple[str, str], Dict[str, str]] = collections.defaultdict(dict)
     path_hits: Dict[Tuple[str, str], Dict[Tuple[str, ...], str]] = collections.defaultdict(dict)
     named_hits: Set[Tuple[str, str]] = set()
-    owners_of: Dict[Tuple[str, ...], Set[str]] = {}
+    owners_of: Dict[Tuple[str, ...], Dict[str, Tuple[str, ...]]] = {}
 
     for svc in services:
         rel, repo = svc["rel"], svc["path"]
@@ -323,7 +337,8 @@ def extract_http_links(cfg: SysmapConfig, services: List[dict], http_data: dict,
                     if len(owners) != 1 or rel in owners:
                         continue
                     target = next(iter(owners))
-                    path_hits[(rel, target)].setdefault(segs, f"{loc_base}:{n}")
+                    # Keep the target's template, never the caller's literal: it can hold an ID or a token
+                    path_hits[(rel, target)].setdefault(owners[target], f"{loc_base}:{n}")
                     if _name_tokens(m.group("base") or "") & _name_tokens(by_rel[target]["name"]):
                         named_hits.add((rel, target))
 
