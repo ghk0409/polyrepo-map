@@ -1,6 +1,6 @@
 # Internal Packages, Wheels & Workspaces (`index/packages.md`)
 
-> Auto-generated: `2026-12-21 13:17` (`polyrepo-map`)
+> Auto-generated: `2026-12-29 14:11` (`polyrepo-map`)
 
 ## Scoped npm Packages
 

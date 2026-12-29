@@ -25,6 +25,11 @@ def render_services_md(cfg: SysmapConfig, services: List[dict], generated_at: st
         "",
         f"> {_t(cfg, 'Auto-generated', '자동 생성')}: `{generated_at}` (`polyrepo-map`) — "
         + _t(cfg, "Do not edit manually. Update metadata in `sysmap.json`.", "수동 편집 금지. 설명·제외 목록은 `sysmap.json`에서 관리."),
+        "> " + (
+            _t(cfg, "Scans the checked-out branch, including untracked files that Git does not ignore.", "체크아웃된 브랜치를 읽으며, Git이 무시하지 않는 새 파일도 포함합니다.")
+            if cfg.include_untracked
+            else _t(cfg, "Scans tracked files of the checked-out branch. Ignored files, submodules, and new uncommitted files are left out.", "체크아웃된 브랜치에서 Git이 추적하는 파일만 읽습니다. 무시 파일·서브모듈·커밋하지 않은 새 파일은 제외합니다.")
+        ),
         "",
     ]
 
@@ -60,8 +65,11 @@ def render_services_md(cfg: SysmapConfig, services: List[dict], generated_at: st
             docs = ", ".join(
                 f"[{d}]({rel_link(idx_dir, s['path'] / d)})" for d in s["existing_docs"][:3]
             ) or "-"
+            branch = f"`{s['branch']}`"
+            if s["uncommitted"]:
+                branch += _t(cfg, f" ({s['uncommitted']} uncommitted)", f" (미커밋 {s['uncommitted']})")
             lines.append(
-                f"| `{s['rel']}` | {s['status']} | `{s['branch']}` | {s['file_count']} | {s['top_langs']} | {hp} | {ds} | {docs} |"
+                f"| `{s['rel']}` | {s['status']} | {branch} | {s['file_count']} | {s['top_langs']} | {hp} | {ds} | {docs} |"
             )
         lines.append("")
         for s in items:
@@ -138,15 +146,21 @@ def render_db_tables_md(cfg: SysmapConfig, db_data: dict, generated_at: str) -> 
     ]
     if shared:
         lines.extend([
-            _t(cfg, "| Table | DDL / Schema Owner | Write Repos | Read Repos |", "| 테이블 | DDL / 스키마 소유 | Write 레포 | Read 레포 |"),
-            "|---|---|---|---|",
+            _t(cfg, "| Table | DDL / Schema Owner | Write Repos | Read Repos | Check |", "| 테이블 | DDL / 스키마 소유 | Write 레포 | Read 레포 | 확인 |"),
+            "|---|---|---|---|---|",
         ])
         ordered = sorted(shared.items(), key=lambda kv: (-kv[1]["repo_count"], kv[0]))
         for tbl, ops in ordered:
             ddl = ", ".join(f"`{r}`" for r in ops["ddl"]) or "-"
             wr = ", ".join(f"`{r}`" for r in ops["write"]) or "-"
             rd = ", ".join(f"`{r}`" for r in ops["read"]) or "-"
-            lines.append(f"| `{tbl}` | {ddl} | {wr} | {rd} |")
+            if len(ops["ddl"]) > 1:
+                check = _t(cfg, "same name declared by several repos — confirm it is one database", "여러 레포가 같은 이름을 선언 — 같은 DB인지 확인")
+            elif not ops["ddl"]:
+                check = _t(cfg, "no schema found", "스키마 선언 못 찾음")
+            else:
+                check = "-"
+            lines.append(f"| `{tbl}` | {ddl} | {wr} | {rd} | {check} |")
     else:
         lines.append(_t(cfg, "*(No SQL tables shared across 2+ repositories detected — isolated DB per service)*", "*(2개 이상 레포가 직접 공유하는 SQL 테이블이 탐지되지 않았습니다 — 서비스별 독립 DB 구조)*"))
 
@@ -179,6 +193,29 @@ def render_http_contracts_md(cfg: SysmapConfig, http_data: dict, generated_at: s
         ),
         "",
     ]
+
+    if http_data.get("links"):
+        manual_pairs = {(me["from"], me["to"]) for me in cfg.manual_edges}
+        lines.extend([
+            f"## {_t(cfg, 'Cross-Repo HTTP Calls', '저장소 간 HTTP 호출')}",
+            "",
+            _t(
+                cfg,
+                "`host`: the caller's code or config names a host owned by the target. `path`: the caller uses paths only the target serves (dashed `HTTP?` in the topology). Open the evidence before relying on a row. Addresses built at runtime are not detected, so a missing row does not mean there is no call.",
+                "`host`: 호출 측 코드나 설정에 대상 저장소의 호스트가 있음. `path`: 대상만 제공하는 경로를 사용함(토폴로지에서 점선 `HTTP?`). 근거 파일을 열어 확인한 뒤 사용하세요. 실행 중에 조립되는 주소는 찾지 못하므로, 표에 없다고 호출이 없는 것은 아닙니다.",
+            ),
+            "",
+            _t(cfg, "| Caller | Target | Basis | Matched | Evidence | In `manual_edges` |", "| 호출 | 대상 | 근거 | 일치 항목 | 근거 파일 | `manual_edges` 등록 |"),
+            "|---|---|---|---|---|---|",
+        ])
+        for ln in http_data["links"]:
+            matched = [f"`{h}`" for h in ln["hosts"][:3]] or [f"`{p}`" for p in ln["sample_paths"]]
+            if ln["path_count"]:
+                matched.append(_t(cfg, f"paths: {ln['path_count']}", f"경로 {ln['path_count']}개"))
+            registered = "Yes" if (ln["from"], ln["to"]) in manual_pairs else "-"
+            ev = "<br>".join(f"`{e}`" for e in ln["evidence"])
+            lines.append(f"| `{ln['from']}` | `{ln['to']}` | {ln['basis']} | {', '.join(matched)} | {ev} | {registered} |")
+        lines.append("")
 
     if http_data["openapi_specs"]:
         lines.extend([
@@ -376,6 +413,7 @@ def render_infra_md(cfg: SysmapConfig, infra_data: dict, generated_at: str) -> s
 def _build_auto_mermaid(
     cfg: SysmapConfig,
     services: List[dict],
+    http_data: dict,
     event_data: dict,
     infra_data: dict,
 ) -> List[str]:
@@ -390,6 +428,8 @@ def _build_auto_mermaid(
     for s in visible:
         gid = s["group"] if s["group"] in known_gids else "other"
         by_group[gid].append(s)
+    if by_group.get("other") and "other" not in known_gids:
+        groups.append({"id": "other", "title": _t(cfg, "Other (Auto-discovered)", "기타 (자동 발견)")})
 
     emitted_nodes: Set[str] = set()
     for g in groups:
@@ -406,6 +446,13 @@ def _build_auto_mermaid(
     edges: Set[Tuple[str, str, str, str]] = set()
     for me in cfg.manual_edges:
         edges.add((me["from"], me["to"], me.get("label", ""), me.get("style", "solid")))
+
+    # Auto edges from HTTP calls; a hand-written edge for the same pair wins
+    manual_pairs = {(me["from"], me["to"]) for me in cfg.manual_edges}
+    for ln in http_data.get("links", []):
+        pair = (ln["from"], ln["to"])
+        if pair not in manual_pairs and set(pair) <= emitted_nodes:
+            edges.add((*pair, "HTTP", "solid") if ln["basis"] == "host" else (*pair, "HTTP?", "dashed"))
 
     # Auto edges from declarative event contracts
     for grp in event_data.get("declarative", []):
@@ -487,7 +534,7 @@ def render_system_map_md(
         "",
         f"## 1. {_t(cfg, 'Topology Overview', '전체 연동 토폴로지')}",
         "",
-        *_build_auto_mermaid(cfg, services, event_data, infra_data),
+        *_build_auto_mermaid(cfg, services, http_data, event_data, infra_data),
         "",
         f"## 2. {_t(cfg, 'Quick Router (Where to Look First)', '작업 유형별 먼저 볼 곳 (Quick Router)')}",
         "",

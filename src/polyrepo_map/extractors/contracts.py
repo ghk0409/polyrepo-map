@@ -17,6 +17,36 @@ PROTO_SVC_RE = re.compile(r"\bservice\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{([^}]*)\}",
 PROTO_RPC_RE = re.compile(r"\brpc\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 
 
+PY_DECORATOR_RE = re.compile(
+    r"@((?:self\.)?\w+)\.(?:get|post|put|patch|delete|route|api_route|websocket)\(\s*(?:path\s*=\s*)?[\"']([^\"']*)[\"']"
+)
+PY_ADD_ROUTE_RE = re.compile(
+    r"\b((?:self\.)?\w+)\.(?:add_api_route|add_url_rule|add_api_websocket_route)\(\s*(?:path\s*=\s*)?[\"']([^\"']*)[\"']"
+)
+
+
+# Prefixes added where a router is mounted, usually in another file than the routes themselves
+MOUNT_PREFIX_RES = {
+    (".py",): re.compile(r"(?:\b(?:url_)?prefix\s*=\s*|\.mount\(\s*)[\"'](/[^\"'{]+)[\"']"),
+    (".ts", ".js"): re.compile(r"(?:\.use\(\s*|setGlobalPrefix\(\s*|\bprefix\s*:\s*)[\"'](/?[a-zA-Z][^\"'*]*|/[^\"'*]+)[\"']"),
+    (".go",): re.compile(r"\.(?:Group|PathPrefix|Mount|Route)\(\s*\"(/[^\"]+)\""),
+    (".rs",): re.compile(r"\.nest\(\s*\"(/[^\"]+)\""),
+    (".java", ".kt", ".properties", ".yaml", ".yml"): re.compile(r"context-path\s*[=:]\s*[\"']?(/[A-Za-z0-9_/-]+)"),
+}
+
+
+def _extract_mounts(repo: Path) -> List[str]:
+    found: Set[str] = set()
+    for exts, rx in MOUNT_PREFIX_RES.items():
+        for p in iter_source_files(repo, exts):
+            found.update(m.group(1) for m in rx.finditer(p.read_text("utf-8", "ignore")))
+    return sorted(m for m in found if " " not in m and m.strip("/"))
+
+
+def _full_path(base: str, sub: str) -> str:
+    return "/" + "/".join(p for p in (base.strip("/"), sub.strip("/")) if p)
+
+
 def _join_route_prefix(base: str, sub: str) -> str:
     b = base.strip("/")
     s = sub.strip("/")
@@ -36,7 +66,7 @@ def _extract_openapi_specs(repo: Path, rel: str) -> List[dict]:
         txt = p.read_text("utf-8", "ignore")
         title = ""
         version = ""
-        path_count = 0
+        path_list: List[str] = []
         if p.suffix == ".json":
             try:
                 data = json.loads(txt)
@@ -46,7 +76,7 @@ def _extract_openapi_specs(repo: Path, rel: str) -> List[dict]:
                 title = str(info.get("title", ""))
                 version = str(info.get("version", ""))
                 paths = data.get("paths") or {}
-                path_count = len(paths) if isinstance(paths, dict) else 0
+                path_list = [str(k) for k in paths] if isinstance(paths, dict) else []
             except Exception:
                 continue
         else:
@@ -56,7 +86,7 @@ def _extract_openapi_specs(repo: Path, rel: str) -> List[dict]:
             vm = re.search(r"^\s*version:\s*[\"']?([^\"'\n]+)", txt, re.M)
             title = tm.group(1).strip() if tm else ""
             version = vm.group(1).strip() if vm else ""
-            path_count = len(OPENAPI_PATH_RE.findall(txt))
+            path_list = OPENAPI_PATH_RE.findall(txt)
 
         spec_rel = str(p.relative_to(repo))
         role = "consumer-copy" if (
@@ -70,7 +100,8 @@ def _extract_openapi_specs(repo: Path, rel: str) -> List[dict]:
             "file": spec_rel,
             "title": title or p.stem,
             "version": version or "-",
-            "paths": path_count,
+            "paths": len(path_list),
+            "path_list": path_list,
             "role": role,
         })
     return specs
@@ -100,23 +131,32 @@ def _extract_routes(repo: Path) -> Dict[str, object]:
     route_count = 0
     prefixes: Dict[str, int] = collections.Counter()
     frameworks: Set[str] = set()
+    paths: Set[str] = set()
 
     # 1. Python FastAPI / Flask
     for p in iter_source_files(repo, (".py",), include_tests=False):
         txt = p.read_text("utf-8", "ignore")
-        if "router" not in txt and "APIRouter" not in txt and "@app." not in txt:
-            continue
-        pfx_m = re.search(r'APIRouter\([^)]*prefix\s*=\s*["\']([^"\']+)["\']', txt)
-        pfx = pfx_m.group(1) if pfx_m else ""
-        eps = re.findall(r"@\w+\.(?:get|post|put|patch|delete)\(\s*[\"']([^\"']*)[\"']", txt)
+        # Each router variable (`router`, `self.router`, `bp`) carries its own prefix
+        var_prefix = {
+            m.group(1): m.group(2)
+            for m in re.finditer(
+                r"((?:self\.)?\w+)\s*(?::\s*\w+\s*)?=\s*(?:\w+\.)?(?:APIRouter|Blueprint)\([^)]*?(?:url_)?prefix\s*=\s*[\"']([^\"']+)[\"']",
+                txt,
+            )
+        }
+        eps = [
+            (m.group(1), m.group(2))
+            for rx in (PY_DECORATOR_RE, PY_ADD_ROUTE_RE)
+            for m in rx.finditer(txt)
+            if m.group(2).startswith("/") or (not m.group(2) and m.group(1) in var_prefix)
+        ]
         if eps:
             frameworks.add("FastAPI/Flask")
             route_count += len(eps)
-            if pfx:
-                prefixes[_join_route_prefix(pfx, "")] += len(eps)
-            else:
-                for ep in eps:
-                    prefixes[_join_route_prefix("", ep)] += 1
+            for var, ep in eps:
+                pfx = var_prefix.get(var, "")
+                prefixes[_join_route_prefix(pfx, "" if pfx else ep)] += 1
+                paths.add(_full_path(pfx, ep))
 
     # 2. TypeScript / JavaScript: NestJS + Express / Fastify / Hono
     for p in iter_source_files(repo, (".ts", ".js"), include_tests=False):
@@ -136,6 +176,7 @@ def _extract_routes(repo: Path) -> Dict[str, object]:
                 route_count += len(eps)
                 for ep in eps:
                     prefixes[_join_route_prefix(base_path, ep)] += 1
+                    paths.add(_full_path(base_path, ep))
         # Express / Fastify / Hono
         exp_eps = re.findall(
             r"\b(?:app|router|fastify|server)\.(?:get|post|put|patch|delete)\(\s*['\"](/[^'\"]*)['\"]",
@@ -146,6 +187,7 @@ def _extract_routes(repo: Path) -> Dict[str, object]:
             route_count += len(exp_eps)
             for ep in exp_eps:
                 prefixes[_join_route_prefix("", ep)] += 1
+                paths.add(ep)
 
     # 3. Java / Kotlin: Spring Boot (@RequestMapping + @GetMapping/...)
     for p in iter_source_files(repo, (".java", ".kt"), include_tests=False):
@@ -166,8 +208,10 @@ def _extract_routes(repo: Path) -> Dict[str, object]:
             route_count += total_sp
             for ep in eps:
                 prefixes[_join_route_prefix(base_path, ep)] += 1
+                paths.add(_full_path(base_path, ep))
             if bare:
                 prefixes[_join_route_prefix(base_path, "")] += bare
+                paths.add(_full_path(base_path, ""))
 
     # 4. Go: net/http / Chi / Gin / Echo
     for p in iter_source_files(repo, (".go",), include_tests=False):
@@ -182,6 +226,7 @@ def _extract_routes(repo: Path) -> Dict[str, object]:
             frameworks.add("Go HTTP")
             route_count += 1
             prefixes[_join_route_prefix("", path)] += 1
+            paths.add(path)
 
     # 5. Rust: Axum / Actix
     for p in iter_source_files(repo, (".rs",), include_tests=False):
@@ -193,11 +238,13 @@ def _extract_routes(repo: Path) -> Dict[str, object]:
             frameworks.add("Rust Axum")
             route_count += 1
             prefixes[_join_route_prefix("", ep)] += 1
+            paths.add(ep)
 
     return {
         "route_count": route_count,
         "top_prefixes": prefixes.most_common(8),
         "frameworks": sorted(frameworks),
+        "paths": sorted(paths),
     }
 
 
@@ -247,7 +294,8 @@ def extract_http_and_contracts(cfg: SysmapConfig, services: List[dict]) -> dict:
         repo: Path = svc["path"]
         rel = svc["rel"]
 
-        openapi_specs.extend(_extract_openapi_specs(repo, rel))
+        specs = _extract_openapi_specs(repo, rel)
+        openapi_specs.extend(specs)
         proto_services.extend(_extract_proto_services(repo, rel))
 
         env_keys: Set[str] = set()
@@ -280,6 +328,8 @@ def extract_http_and_contracts(cfg: SysmapConfig, services: List[dict]) -> dict:
             "route_count": routes["route_count"],
             "top_prefixes": routes["top_prefixes"],
             "frameworks": routes["frameworks"],
+            "mounts": _extract_mounts(repo),
+            "paths": sorted({*routes["paths"], *(p for sp in specs if sp["role"] == "spec" for p in sp["path_list"])}),
         })
 
         if svc["is_frontend_only"] or (repo / "apps/web").exists() or (repo / "web").exists():

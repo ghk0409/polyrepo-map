@@ -14,9 +14,11 @@ from polyrepo_map.config import SysmapConfig, load_config
 from polyrepo_map.extractors.contracts import extract_http_and_contracts
 from polyrepo_map.extractors.db_tables import extract_db_tables
 from polyrepo_map.extractors.events import extract_events
+from polyrepo_map.extractors.http_links import extract_http_links
 from polyrepo_map.extractors.infra import extract_infra_deployments
 from polyrepo_map.extractors.inventory import discover_services, inspect_services
 from polyrepo_map.extractors.packages import extract_packages
+from polyrepo_map.scanner import reset_listings
 from polyrepo_map.renderer import (
     render_db_tables_md,
     render_events_md,
@@ -86,6 +88,7 @@ def cmd_init(workspace_root: Path, output_dir: Path, name: Optional[str], langua
 
 def cmd_build(config_path: Path, refresh_cmd: Optional[str] = None) -> int:
     cfg = load_config(config_path)
+    reset_listings(cfg.include_untracked)
     idx_dir = cfg.output_dir / "index"
     flows_dir = cfg.output_dir / "flows"
     idx_dir.mkdir(parents=True, exist_ok=True)
@@ -94,11 +97,15 @@ def cmd_build(config_path: Path, refresh_cmd: Optional[str] = None) -> int:
     generated_at = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
 
     services = inspect_services(cfg)
+    for svc in services:
+        if svc["is_git"] and svc["file_source"] != "git":
+            print(f"warning: could not list Git files for {svc['rel']}; ignored files may be included", file=sys.stderr)
     http_data = extract_http_and_contracts(cfg, services)
     db_data = extract_db_tables(cfg, services)
     event_data = extract_events(cfg, services)
     pkg_data = extract_packages(cfg, services)
     infra_data = extract_infra_deployments(cfg, services)
+    http_data["links"] = extract_http_links(cfg, services, http_data, infra_data)
 
     outputs = {
         idx_dir / "services.md": render_services_md(cfg, services, generated_at),

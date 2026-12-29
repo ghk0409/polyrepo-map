@@ -21,7 +21,7 @@ When you work across multiple interconnected repositories (microservices, BFF fr
 
 ## What It Generates (Live Preview)
 
-Running `polyrepo-map build` on [`examples/acme-commerce/`](examples/acme-commerce/_system-map/SYSTEM_MAP.md) (NestJS + Spring Boot + BullMQ Worker + Next.js BFF + Prisma + Kafka + Protobuf + K8s/Caddy GitOps) produces this **automatically—with zero LLM calls**:
+Running `polyrepo-map build` on [`examples/acme-commerce/`](examples/acme-commerce/_system-map/SYSTEM_MAP.md) (NestJS + Spring Boot + BullMQ Worker + Next.js BFF + Prisma + Kafka + Protobuf + K8s/Caddy GitOps) produces this **automatically, with no hand-written edges and zero LLM calls**:
 
 ```mermaid
 flowchart LR
@@ -41,7 +41,7 @@ flowchart LR
     N_orders_nestjs -->|"BullMQ"| N_notifications_worker
     N_platform_infra -.->|"GitOps deploy"| N_billing_spring
     N_platform_infra -.->|"GitOps deploy"| N_orders_nestjs
-    N_storefront_web -->|"HTTP / BFF"| N_orders_nestjs
+    N_storefront_web -->|"HTTP"| N_orders_nestjs
 ```
 
 <details>
@@ -55,6 +55,12 @@ flowchart LR
 | **Shared DB Tables & Migration Ownership** | `index/db-tables.md` (1 shared table: `commerce_orders` — Prisma ↔ JPA) |
 | **Async Events, Outbox & Message Brokers** | `index/event-contracts.md` (3 matched topics/queues) |
 | **GitOps, Caddy & K8s Deployments** | `index/infra-deployments.md` |
+
+**Cross-Repo HTTP Calls (`index/http-contracts.md`)**
+
+| Caller | Target | Basis | Matched | Evidence |
+|---|---|---|---|---|
+| `storefront-web` | `orders-nestjs` | host | `orders-nestjs`, paths: 1 | `storefront-web/.env.example:1`<br>`storefront-web/src/app/api/orders/route.ts:2` |
 
 **Cross-Framework Broker Matching (`index/event-contracts.md`)**
 
@@ -118,6 +124,25 @@ You can also inspect or copy [`skills/polyrepo-map/SKILL.md`](skills/polyrepo-ma
 
 ---
 
+## How Links Are Found, and What Is Missed
+
+The map is a static scan. It tells you where to look; it does not prove what happens at runtime.
+
+| Seam | Evidence used | Known gaps |
+|---|---|---|
+| HTTP, basis `host` (solid edge) | Code or config names a host that exactly one other repo owns: repo name, alias, Compose service it builds, Kubernetes Service, ingress host, or a host your infra repo routes to it | Addresses assembled at runtime. A host in a block-list or test case looks the same as a call |
+| HTTP, basis `path` (dashed `HTTP?` edge) | At least two URL paths that only one other repo serves, or one path next to a base-URL variable named after it | Paths served by two or more repos are skipped as ambiguous |
+| Shared tables | SQL text and ORM declarations. Everyday names (`events`, `device`, `order`) count once a schema declares them | Table names built at runtime. Two services with separate databases can use the same name; those rows are marked for checking |
+| Brokers | Topic or queue name as a string literal on both sides | Names passed through variables or config |
+
+- **Every HTTP row lists the file and line behind it.** Open it before relying on the row.
+- **A missing row does not mean there is no dependency.** For security or impact analysis, confirm in the source and on the branch you deploy.
+- **Only files tracked by Git are read**, from the branch you have checked out. Ignored files, submodules, and new uncommitted files are left out; `index/services.md` shows how many files are uncommitted. Directories without Git are read in full.
+
+**Accuracy check.** On the public [Sock Shop](https://github.com/microservices-demo) polyrepo (8 service repos and 1 deployment repo, read by hand first), 4 of the 6 HTTP links between services were found and none were invented. It also reported the load test in the deployment repo that calls `front-end`, which is real. The 2 missed links (`orders` → `payment`, `orders` → `shipping`) build their address in Java at runtime.
+
+---
+
 ## Supported Stacks (Out of the Box)
 
 - **HTTP / RPC**: FastAPI, Flask, **NestJS**, Express, Fastify, Hono, **Spring Boot** (Java/Kotlin), Go (`net/http`, Gin, Echo, Chi), Rust (Axum), **OpenAPI 3.x** (JSON/YAML), **Protobuf / gRPC** (`.proto`), Next.js App Router BFF (`app/api/**/route.ts`)
@@ -140,10 +165,13 @@ Customize `/path/to/workspace/_system-map/sysmap.json` (your individual service 
 | `exclude_dirs` | Directories to skip (e.g., demos, scratch folders, `_system-map`) |
 | `internal_domains` | Domain suffixes to include in host edge detection (e.g., `["acme.internal", "svc.cluster.local"]`) |
 | `infra_repos` | Central GitOps/infra repositories for reverse-mapping K8s/Caddy deployments |
+| `auto_detect_http` | Detect cross-repo HTTP calls from hosts and paths (default: `true`) |
+| `include_untracked` | Also read new files that are not committed yet (default: `false`) |
 | `auto_detect_brokers` | Auto-detect NestJS / Kafka / RabbitMQ / BullMQ topics & queues (default: `true`) |
 | `event_rules` | Declarative rules for custom DB outbox / worker registries |
 | `package_rules` | `npm_scopes` (`["@acme/"]`) and `wheel_dirs` |
-| `services.<rel>.aliases` | Extra app/image names for matching GitOps manifests |
+| `services.<rel>.aliases` | Extra app/image names for matching GitOps manifests and HTTP hosts |
+| `services.<rel>.hosts` | Domains that reach this service but appear in none of its manifests (e.g., production, when a staging branch is checked out) |
 | `manual_edges` | Explicit edges (`from`, `to`, `label`, `style: "solid"\|"dashed"`) merged into auto Mermaid |
 
 See [`examples/acme-commerce/_system-map/sysmap.json`](examples/acme-commerce/_system-map/sysmap.json) for a full working example.

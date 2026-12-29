@@ -1,6 +1,7 @@
 # Acme Commerce Service Inventory (`index/services.md`)
 
-> Auto-generated: `2026-12-21 13:17` (`polyrepo-map`) — Do not edit manually. Update metadata in `sysmap.json`.
+> Auto-generated: `2026-12-29 14:11` (`polyrepo-map`) — Do not edit manually. Update metadata in `sysmap.json`.
+> Scans tracked files of the checked-out branch. Ignored files, submodules, and new uncommitted files are left out.
 
 ## Backend Services (3)
 
@@ -8,7 +9,7 @@
 |---|---|---|---|---|---|---|---|
 | `billing-spring` | active | `-` | 1 | .java:1 | - | Kafka | - |
 | `notifications-worker` | active | `-` | 1 | .ts:1 | - | Redis | - |
-| `orders-nestjs` | active | `-` | 3 | .proto:1, .prisma:1, .ts:1 | - | Kafka, PostgreSQL, Redis | - |
+| `orders-nestjs` | active | `-` | 4 | .prisma:1, .proto:1, .ts:1 | - | Kafka, PostgreSQL, Redis | - |
 
 - **`billing-spring`**: Invoice & payment settlement service (Spring Boot + JPA + Kafka)
 - **`notifications-worker`**: Async transactional email worker (BullMQ)
@@ -18,7 +19,7 @@
 
 | Repo | Status | Branch | Files | Languages | Domains / Ports | Datastores | Entry Docs |
 |---|---|---|---|---|---|---|---|
-| `storefront-web` | active | `-` | 1 | .ts:1 | - | - | - |
+| `storefront-web` | active | `-` | 3 | .ts:1 | - | - | - |
 
 - **`storefront-web`**: Customer storefront web app (Next.js App Router BFF)
 
@@ -26,6 +27,6 @@
 
 | Repo | Status | Branch | Files | Languages | Domains / Ports | Datastores | Entry Docs |
 |---|---|---|---|---|---|---|---|
-| `platform-infra` | infra | `-` | 1 | .yaml:1 | port 3000/8080 | - | - |
+| `platform-infra` | infra | `-` | 2 | .yaml:1 | port 3000/8080 | - | - |
 
 - **`platform-infra`**: Kubernetes & Caddy GitOps deployment repository

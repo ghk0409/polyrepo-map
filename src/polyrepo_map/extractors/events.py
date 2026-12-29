@@ -117,8 +117,8 @@ def extract_events(cfg: SysmapConfig, services: List[dict]) -> dict:
             if registry_file_rel and (consumer_repo / registry_file_rel).is_file():
                 reg_txt = (consumer_repo / registry_file_rel).read_text("utf-8", "ignore")
 
-            for p in sorted(scan_dir.rglob("*.py")):
-                if p.name == "__init__.py":
+            for p in iter_source_files(consumer_repo, (".py",)):
+                if p.name == "__init__.py" or not p.is_relative_to(scan_dir):
                     continue
                 txt = p.read_text("utf-8", "ignore")
                 et_m = type_regex.search(txt)
