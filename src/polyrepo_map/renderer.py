@@ -28,7 +28,7 @@ def render_services_md(cfg: SysmapConfig, services: List[dict], generated_at: st
         "> " + (
             _t(cfg, "Scans the checked-out branch, including untracked files that Git does not ignore.", "체크아웃된 브랜치를 읽으며, Git이 무시하지 않는 새 파일도 포함합니다.")
             if cfg.include_untracked
-            else _t(cfg, "Scans tracked files of the checked-out branch. Ignored files, submodules, and new uncommitted files are left out.", "체크아웃된 브랜치에서 Git이 추적하는 파일만 읽습니다. 무시 파일·서브모듈·커밋하지 않은 새 파일은 제외합니다.")
+            else _t(cfg, "Scans tracked files of the checked-out branch. Ignored files, submodules, and untracked files are left out.", "체크아웃된 브랜치에서 Git이 추적하는 파일만 읽습니다. 무시 파일·서브모듈·커밋하지 않은 새 파일은 제외합니다.")
         ),
         "",
     ]
@@ -66,8 +66,8 @@ def render_services_md(cfg: SysmapConfig, services: List[dict], generated_at: st
                 f"[{d}]({rel_link(idx_dir, s['path'] / d)})" for d in s["existing_docs"][:3]
             ) or "-"
             branch = f"`{s['branch']}`"
-            if s["uncommitted"]:
-                branch += _t(cfg, f" ({s['uncommitted']} uncommitted)", f" (미커밋 {s['uncommitted']})")
+            if s["untracked"]:
+                branch += _t(cfg, f" ({s['untracked']} untracked)", f" (새 파일 {s['untracked']})")
             lines.append(
                 f"| `{s['rel']}` | {s['status']} | {branch} | {s['file_count']} | {s['top_langs']} | {hp} | {ds} | {docs} |"
             )

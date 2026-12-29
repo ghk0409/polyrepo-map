@@ -150,7 +150,7 @@ def inspect_services(cfg: SysmapConfig) -> List[dict]:
             "sha": sha or "-",
             "file_count": len(listing.files),
             "file_source": listing.source,
-            "uncommitted": listing.uncommitted,
+            "untracked": listing.untracked,
             "top_langs": top_langs,
             "is_frontend_only": is_fe_only,
             "hosts": sorted(hosts),
