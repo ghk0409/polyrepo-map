@@ -6,8 +6,9 @@ import os
 import re
 import subprocess
 import warnings
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
 warnings.filterwarnings("ignore", category=SyntaxWarning)
@@ -52,12 +53,12 @@ LOCAL_IGNORED_HOSTS = {
 }
 
 
-def run_git(repo: Path, args: Sequence[str]) -> str:
+def run_git(repo: Path, args: Sequence[str], timeout: int = 5) -> str:
     try:
         out = subprocess.check_output(
             ["git", "-C", str(repo), *args],
             stderr=subprocess.DEVNULL,
-            timeout=5,
+            timeout=timeout,
         )
         return out.decode("utf-8", "ignore").strip()
     except Exception:
@@ -71,6 +72,69 @@ def is_secret_env_file(filename: str) -> bool:
     return not (filename.endswith(".example") or filename.endswith(".sample") or filename.endswith(".template"))
 
 
+@dataclass(frozen=True)
+class RepoListing:
+    """Files that belong to one repo, plus how the list was obtained."""
+
+    files: Tuple[str, ...]  # repo-relative POSIX paths, sorted
+    source: str  # "git" (tracked files) or "walk" (filesystem fallback)
+    uncommitted: int  # new + modified files; new ones are not in `files` unless include_untracked
+
+
+_LISTINGS: Dict[Path, RepoListing] = {}
+_INCLUDE_UNTRACKED = False
+
+
+def reset_listings(include_untracked: bool = False) -> None:
+    """Drop cached file lists. Called once per build so every extractor sees the same files."""
+    global _INCLUDE_UNTRACKED
+    _INCLUDE_UNTRACKED = include_untracked
+    _LISTINGS.clear()
+
+
+def _git_lines(repo: Path, args: Sequence[str]) -> List[str]:
+    return [ln for ln in run_git(repo, args, timeout=30).split("\0") if ln]
+
+
+def _walk_files(repo: Path) -> List[str]:
+    found: List[str] = []
+    for cur, dirs, files in os.walk(repo):
+        # A nested .git (directory or submodule pointer file) is another repository
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not (Path(cur) / d / ".git").exists()]
+        rel = Path(cur).relative_to(repo)
+        found.extend((rel / fn).as_posix() for fn in files)
+    return found
+
+
+def list_repo_files(repo: Path) -> RepoListing:
+    """List a repo's own files via Git, so ignored files and submodule contents are left out.
+
+    Falls back to walking the filesystem when the directory is not under Git.
+    """
+    cached = _LISTINGS.get(repo)
+    if cached is not None:
+        return cached
+
+    source = "git"
+    files = _git_lines(repo, ["ls-files", "-z"])
+    untracked = _git_lines(repo, ["ls-files", "-z", "--others", "--exclude-standard"])
+    uncommitted = 0
+    if files:
+        modified = _git_lines(repo, ["diff", "--name-only", "--relative", "-z", "HEAD"])
+        uncommitted = len(set(untracked) | set(modified))
+        if _INCLUDE_UNTRACKED:
+            files = files + untracked
+    elif untracked:
+        # Fresh repo without a first commit: show its files rather than an empty map
+        files, uncommitted = untracked, len(untracked)
+    else:
+        source, files = "walk", _walk_files(repo)
+
+    listing = RepoListing(tuple(sorted(set(files))), source, uncommitted)
+    _LISTINGS[repo] = listing
+    return listing
+
+
 def iter_source_files(
     repo: Path,
     exts: Tuple[str, ...],
@@ -79,24 +143,21 @@ def iter_source_files(
     extra_filenames: Tuple[str, ...] = (),
     max_bytes: int = 350_000,
 ) -> Iterable[Path]:
-    for cur, dirs, files in os.walk(repo):
-        dirs[:] = [
-            d
-            for d in dirs
-            if d not in SKIP_DIRS and (include_tests or d not in TEST_DIRS)
-        ]
-        for fn in files:
-            if is_secret_env_file(fn):
+    for rel in list_repo_files(repo).files:
+        *parents, fn = rel.split("/")
+        if any(d in SKIP_DIRS or (not include_tests and d in TEST_DIRS) for d in parents):
+            continue
+        if is_secret_env_file(fn):
+            continue
+        p = repo / rel
+        if p.suffix.lower() not in exts and fn not in extra_filenames and not fn.endswith((".example", ".sample")):
+            continue
+        try:
+            if not p.is_file() or p.stat().st_size > max_bytes:
                 continue
-            p = Path(cur) / fn
-            if p.suffix.lower() not in exts and fn not in extra_filenames and not fn.endswith((".example", ".sample")):
-                continue
-            try:
-                if p.stat().st_size > max_bytes:
-                    continue
-            except OSError:
-                continue
-            yield p
+        except OSError:
+            continue
+        yield p
 
 
 def sanitize_url_to_host(url: str, internal_domains: Sequence[str]) -> Optional[str]:

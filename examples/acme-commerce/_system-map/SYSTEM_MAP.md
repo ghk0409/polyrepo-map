@@ -1,6 +1,6 @@
 # Acme Commerce Cross-Repo System Map (`SYSTEM_MAP.md`)
 
-> Auto-generated: `2026-12-21 13:17` | Refresh: `polyrepo-map build examples/acme-commerce/_system-map/sysmap.json`
+> Auto-generated: `2026-12-29 14:11` | Refresh: `polyrepo-map build examples/acme-commerce/_system-map/sysmap.json`
 > Read this map first to locate cross-repo seams in seconds. Query `index/*.md` with `rg` for details.
 
 ## 1. Topology Overview
@@ -23,7 +23,7 @@ flowchart LR
     N_orders_nestjs -->|"BullMQ"| N_notifications_worker
     N_platform_infra -.->|"GitOps deploy"| N_billing_spring
     N_platform_infra -.->|"GitOps deploy"| N_orders_nestjs
-    N_storefront_web -->|"HTTP / BFF"| N_orders_nestjs
+    N_storefront_web -->|"HTTP"| N_orders_nestjs
 ```
 
 ## 2. Quick Router (Where to Look First)

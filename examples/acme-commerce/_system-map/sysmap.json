@@ -45,7 +45,5 @@
   "package_rules": {
     "npm_scopes": ["@acme/"]
   },
-  "manual_edges": [
-    { "from": "storefront-web", "to": "orders-nestjs", "label": "HTTP / BFF" }
-  ]
+  "manual_edges": []
 }

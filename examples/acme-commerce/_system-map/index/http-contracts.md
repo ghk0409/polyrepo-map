@@ -1,7 +1,15 @@
 # HTTP, OpenAPI, gRPC Contracts & Frontend Proxies (`index/http-contracts.md`)
 
-> Auto-generated: `2026-12-21 13:17` (`polyrepo-map`)
+> Auto-generated: `2026-12-29 14:11` (`polyrepo-map`)
 > Security: `.env` values are never read; webhook/token URL paths are stripped.
+
+## Cross-Repo HTTP Calls
+
+`host`: the caller's code or config names a host owned by the target. `path`: the caller uses paths only the target serves (dashed `HTTP?` in the topology). Open the evidence before relying on a row. Addresses built at runtime are not detected, so a missing row does not mean there is no call.
+
+| Caller | Target | Basis | Matched | Evidence | In `manual_edges` |
+|---|---|---|---|---|---|
+| `storefront-web` | `orders-nestjs` | host | `orders-nestjs`, paths: 1 | `storefront-web/.env.example:1`<br>`storefront-web/src/app/api/orders/route.ts:2` | - |
 
 ## 1. OpenAPI Contracts
 
@@ -34,3 +42,4 @@
 
 | Repo | Detected Internal Hosts | URL/Endpoint Env Keys (top 10) |
 |---|---|---|
+| `storefront-web` | - | `ORDERS_API_URL` |

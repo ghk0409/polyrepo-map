@@ -18,7 +18,11 @@ When working in a multi-repository workspace that contains a `_system-map/` (or 
    - Internal wheels / `@scope/*` npm packages / workspaces → `index/packages.md`
    - Branches, ports, datastores, and entry docs (`AGENTS.md`/`CLAUDE.md`) → `index/services.md`
 3. Check `flows/` for any existing distilled cross-repo flow note for the domain.
-4. Open **only** the exact target files and symbols identified by the map.
+4. Open the target files and symbols identified by the map first.
+5. Treat the map as a pointer, not as proof:
+   - A missing row does not mean there is no dependency. The scan reads only tracked files on the checked-out branch and cannot follow names built at runtime.
+   - In "Cross-Repo HTTP Calls", open the evidence file before relying on a row. Basis `path` (dashed `HTTP?`) is an inference.
+   - For security, impact, or deletion decisions, confirm in the source and on the branch that is actually deployed.
 
 ## 2. Distill New Cross-Repo Discoveries (`flows/`)
 

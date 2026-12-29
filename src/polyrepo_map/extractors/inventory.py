@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Dict, List, Set
 
 from polyrepo_map.config import SysmapConfig
-from polyrepo_map.scanner import iter_source_files, run_git
+from polyrepo_map.scanner import iter_source_files, list_repo_files, run_git
 
 DATASTORE_PATTERNS = {
     "MySQL": re.compile(r"(?:\b(?:pymysql|aiomysql|mysqlclient|mysql2|MYSQL_HOST|MYSQL_DB|event_outbox)\b|go-sql-driver/mysql|provider\s*=\s*\"mysql\")"),
@@ -66,6 +66,7 @@ def discover_services(cfg: SysmapConfig) -> List[dict]:
             "status": meta.get("status", "active"),
             "kind": meta.get("kind", "auto"),
             "aliases": list(meta.get("aliases", [])),
+            "extra_hosts": list(meta.get("hosts", [])),
             "entry_docs": list(meta.get("entry_docs", [])),
             "is_git": (repo_path / ".git").exists(),
         })
@@ -96,16 +97,10 @@ def inspect_services(cfg: SysmapConfig) -> List[dict]:
         branch = run_git(repo, ["rev-parse", "--abbrev-ref", "HEAD"]) if svc["is_git"] else "-"
         sha = run_git(repo, ["rev-parse", "--short", "HEAD"]) if svc["is_git"] else "-"
 
-        if svc["is_git"]:
-            tracked = run_git(repo, ["ls-files"]).splitlines()
-        else:
-            tracked = [
-                str(p.relative_to(repo))
-                for p in iter_source_files(repo, LANG_EXTS + (".md",))
-            ]
+        listing = list_repo_files(repo)
 
         ext_counts: Dict[str, int] = collections.Counter()
-        for f in tracked:
+        for f in listing.files:
             ext = Path(f).suffix.lower()
             if ext in LANG_EXTS:
                 ext_counts[ext] += 1
@@ -115,22 +110,17 @@ def inspect_services(cfg: SysmapConfig) -> List[dict]:
         # Hosts & ports from K8s / Compose / Caddy
         hosts: Set[str] = set()
         ports: Set[str] = set()
-        for sub in ("k3s-manifests", "k8s", "deploy", "host", "manifests", "docker-compose.yaml", "docker-compose.yml"):
-            p = repo / sub
-            if not p.exists():
+        for f in iter_source_files(repo, (".yaml", ".yml"), extra_filenames=("Caddyfile",)):
+            top = f.relative_to(repo).parts[0]
+            if top not in ("k3s-manifests", "k8s", "deploy", "host", "manifests", "docker-compose.yaml", "docker-compose.yml"):
                 continue
-            files = [p] if p.is_file() else [
-                f for f in p.rglob("*")
-                if f.is_file() and (f.suffix in (".yaml", ".yml") or f.name == "Caddyfile")
-            ]
-            for f in files:
-                txt = f.read_text("utf-8", "ignore")
-                if domain_regex:
-                    for m in re.findall(r"(?:host:\s*|Host\(`)([a-zA-Z0-9.*-]+)", txt):
-                        if domain_regex.search(m):
-                            hosts.add(m.strip("`"))
-                for m in re.findall(r"(?:containerPort|targetPort):\s*(\d+)", txt):
-                    ports.add(m)
+            txt = f.read_text("utf-8", "ignore")
+            if domain_regex:
+                for m in re.findall(r"(?:host:\s*|Host\(`)([a-zA-Z0-9.*-]+)", txt):
+                    if domain_regex.search(m):
+                        hosts.add(m.strip("`"))
+            for m in re.findall(r"(?:containerPort|targetPort):\s*(\d+)", txt):
+                ports.add(m)
 
         # Datastores (skip frontend-only repos to avoid comment false positives)
         datastores: Set[str] = set()
@@ -158,7 +148,9 @@ def inspect_services(cfg: SysmapConfig) -> List[dict]:
             **svc,
             "branch": branch or "-",
             "sha": sha or "-",
-            "file_count": len(tracked),
+            "file_count": len(listing.files),
+            "file_source": listing.source,
+            "uncommitted": listing.uncommitted,
             "top_langs": top_langs,
             "is_frontend_only": is_fe_only,
             "hosts": sorted(hosts),

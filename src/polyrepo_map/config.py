@@ -28,6 +28,8 @@ class SysmapConfig:
     quick_routes: List[Dict[str, str]] = field(default_factory=list)
     api_path_prefixes: List[str] = field(default_factory=lambda: ["api", "v1", "v2", "auth", "admin", "internal"])
     auto_detect_brokers: bool = True
+    auto_detect_http: bool = True
+    include_untracked: bool = False
     language: str = "en"
 
 
@@ -64,5 +66,7 @@ def load_config(config_path: Path) -> SysmapConfig:
         quick_routes=list(raw.get("quick_routes", [])),
         api_path_prefixes=list(raw.get("api_path_prefixes", ["api", "v1", "v2", "auth", "admin", "internal"])),
         auto_detect_brokers=bool(raw.get("auto_detect_brokers", True)),
+        auto_detect_http=bool(raw.get("auto_detect_http", True)),
+        include_untracked=bool(raw.get("include_untracked", False)),
         language=str(raw.get("language", "en")),
     )
