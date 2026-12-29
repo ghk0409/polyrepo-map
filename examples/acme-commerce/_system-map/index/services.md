@@ -1,6 +1,6 @@
 # Acme Commerce Service Inventory (`index/services.md`)
 
-> Auto-generated: `2026-12-29 23:11` (`polyrepo-map`) — Do not edit manually. Update metadata in `sysmap.json`.
+> Auto-generated: `2026-12-29 15:07` (`polyrepo-map`) — Do not edit manually. Update metadata in `sysmap.json`.
 > Scans tracked files of the checked-out branch. Ignored files, submodules, and untracked files are left out.
 
 ## Backend Services (3)
