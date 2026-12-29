@@ -361,6 +361,22 @@ def render_blind_spots_md(cfg: SysmapConfig, blind: dict, generated_at: str) -> 
     else:
         lines.append(none)
 
+    lines.extend(["", f"## {_t(cfg, 'Addresses Built at Runtime', '실행 중에 조립하는 주소')}", ""])
+    if blind["assembled"]:
+        lines.extend([
+            _t(
+                cfg,
+                "The code names another repo as a plain string and also builds an address, so it may call that repo.",
+                "코드에 다른 레포 이름이 문자열로 있고 주소도 직접 조립하므로, 그 레포를 호출할 수 있습니다.",
+            ),
+            "",
+            _t(cfg, "| Repo | Possible target | Named at | Address built at |", "| 레포 | 대상 후보 | 이름이 나온 곳 | 주소를 조립하는 곳 |"),
+            "|---|---|---|---|",
+            *(f"| `{a['from']}` | `{a['to']}` | `{a['at']}` | `{a['built_at']}` |" for a in blind["assembled"]),
+        ])
+    else:
+        lines.append(none)
+
     lines.extend(["", f"## {_t(cfg, 'Services With No Known Domain', '도메인을 모르는 서비스')}", ""])
     if blind["no_address"]:
         lines.extend([

@@ -18,7 +18,7 @@ When one product is split across many repos, an agent asked "who calls this API?
 
 Agents then ask for just the part they need with `polyrepo-map query`. Each answer lists the files behind it, and names the places the scan could not check.
 
-It runs locally, calls no LLM, and needs only Python 3.11+. It helps most when you work with coding agents across several service repos. In a monorepo, or with two or three repos, plain search is usually enough.
+It runs locally, calls no LLM, and needs only Python 3.11+. It is meant for large workspaces, where searching every repo is slow and expensive. In a monorepo, or when all your repos together are small, plain search is usually enough.
 
 ---
 
@@ -149,17 +149,28 @@ The map is a static scan. It tells you where to look; it does not prove what hap
 
 | Seam | Evidence used | Known gaps |
 |---|---|---|
-| HTTP, basis `host` (solid edge) | Code or config names a host that exactly one other repo owns: repo name, alias, Compose service it builds, Kubernetes Service, ingress host, or a host your infra repo routes to it | Addresses assembled at runtime. A host in a block-list or test case looks the same as a call |
+| HTTP, basis `host` (solid edge) | Code or config names a host that exactly one other repo owns: repo name, alias, Compose service it builds, Kubernetes Service, ingress host, or a host your infra repo routes to it | Addresses assembled at runtime. If the repo names the target as a plain string, `query` lists it as a place to check. A host in a block-list or test case looks the same as a call |
 | HTTP, basis `path` (dashed `HTTP?` edge) | At least two URL paths that only one other repo serves, or one path next to a base-URL variable named after it | Paths served by two or more repos are skipped as ambiguous |
 | Shared tables | SQL text and ORM declarations. Everyday names (`events`, `device`, `order`) count once a schema declares them | Table names built at runtime. If the name appears as a plain string or setting, `query` lists that file. Two services with separate databases can use the same name; those rows are marked for checking |
 | Brokers | Topic or queue name as a string literal on both sides | Names passed through variables or config |
 
 - **Every HTTP row lists the file and line behind it.** Open it before relying on the row.
 - **A missing row does not mean there is no dependency.** For security or impact analysis, confirm in the source and on the branch you deploy.
-- **`index/blind-spots.md` lists what the scan could not see**: checkouts that lack commits you already fetched, address settings with no value in the repo, calls with too little evidence to draw, and services with no known domain. `query` shows the entries that matter for your question.
+- **`index/blind-spots.md` lists what the scan could not see**: checkouts that lack commits you already fetched, address settings with no value in the repo, calls with too little evidence to draw, addresses built at runtime, and services with no known domain. `query` shows the entries that matter for your question.
 - **Only files tracked by Git are read**, from the branch you have checked out. Ignored files, submodules, and untracked files are left out; `index/services.md` shows how many untracked files each repo has. Directories without Git are read in full.
 
-**Accuracy check.** On the public [Sock Shop](https://github.com/microservices-demo) polyrepo (8 service repos and 1 deployment repo, read by hand first), 4 of the 6 HTTP links between services were found and none were invented. It also reported the load test in the deployment repo that calls `front-end`, which is real. The 2 missed links (`orders` → `payment`, `orders` → `shipping`) build their address in Java at runtime.
+**Accuracy check.** On the public [Sock Shop](https://github.com/microservices-demo) polyrepo (8 service repos and 1 deployment repo, read by hand first), 4 of the 6 HTTP links between services were found and none were invented. The other 2 (`orders` → `payment`, `orders` → `shipping`) build their address in Java at runtime, so they are not drawn. `query payment` still names `orders`, with the line to open, as a place to check.
+
+**Does it save tokens?** It depends on size.
+
+| Workspace | Question | No map | With `query` |
+|---|---|---|---|
+| Private, about 25 repos | Who calls this API? | 148k | 78k |
+| Private, about 25 repos | Who uses this table? | 69k | 41k |
+| Sock Shop, 9 small repos | Who calls `payment`? | 14.9k | 7.9k |
+| Sock Shop, 9 small repos | Rename `catalogue`: callers and manifests? | 8.6k | 13.1k |
+
+These are tokens an agent read, without its base prompt. The private rows are one run without the map and the mean of two with it, on an earlier build, and cannot be repeated by others. The Sock Shop rows are means of three runs; [the setup is written down](docs/decisions/0002-sock-shop-check.md) so you can repeat them.
 
 ---
 
@@ -184,7 +195,7 @@ Customize `/path/to/workspace/_system-map/sysmap.json` (your individual service 
 | `workspace_root` | Root directory containing sibling repositories (absolute or relative to `sysmap.json`) |
 | `exclude_dirs` | Directories to skip (e.g., demos, scratch folders, `_system-map`) |
 | `internal_domains` | Domain suffixes to include in host edge detection (e.g., `["acme.internal", "svc.cluster.local"]`) |
-| `infra_repos` | Central GitOps/infra repositories for reverse-mapping K8s/Caddy deployments |
+| `infra_repos` | Repos that hold the K8s/Caddy manifests for the others. `init` fills this in when it recognizes one; calls made from these repos are not listed |
 | `auto_detect_http` | Detect cross-repo HTTP calls from hosts and paths (default: `true`) |
 | `include_untracked` | Also read new files that are not committed yet (default: `false`) |
 | `auto_detect_brokers` | Auto-detect NestJS / Kafka / RabbitMQ / BullMQ topics & queues (default: `true`) |

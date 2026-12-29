@@ -348,6 +348,45 @@ class TestQuery(Workspace):
         path.write_text("{", "utf-8")
         self.assertIn("unreadable", self.query("stock_items", code=2))
 
+    def test_addresses_built_at_runtime_are_flagged(self) -> None:
+        self.repo("payment", {"a.py": '@app.get("/pay/{id}")\ndef f(): ...\n'})
+        self.repo("orders", {
+            "src/Config.java": 'URI u() {\n  return uri(new Hostname("payment"));\n}\n',
+            "src/Uri.java": 'return URI.create("http://" + host);\n',
+        })
+        # Checking a scheme, importing a package, or only naming the repo is not building an address
+        self.repo("checks", {"a.js": 'if (u.startsWith("http://")) f("payment")\n'})
+        self.repo("imports", {"a.js": 'const p = require("payment")\nconst u = `https://${host}`\n'})
+        self.repo("names", {"a.py": 'KIND = "payment"\n'})
+        self.build()
+        rest = self.query("payment", "--callers").split("## Not covered")[1]
+        self.assertIn("- orders: names payment (src/Config.java:2) and builds an address at runtime (src/Uri.java:1)", rest)
+        for quiet in ("checks", "imports", "names"):
+            self.assertNotIn(f"- {quiet}:", rest)
+        self.assertIn("- [unsure] payment: named here (src/Config.java:2)", self.query("orders", "--calls"))
+        self.assertIn("| `orders` | `payment` | `src/Config.java:2` | `src/Uri.java:1` |", self.read("index/blind-spots.md"))
+
+    def test_init_finds_the_deployment_repo_and_empty_means_not_searched(self) -> None:
+        deploy = "apiVersion: apps/v1\nkind: Deployment\nspec:\n  image: reg.io/{0}:1\n"
+        self.repo("orders", {"a.py": "x = 1\n", "k8s/d.yaml": deploy.format("orders")})
+        self.repo("payment", {"a.py": "x = 1\n"})
+        self.repo("ops", {f"apps/{n}.yaml": deploy.format(n) for n in ("orders", "payment")})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["init", str(self.ws)]), 0)
+        self.assertIn("treated as deployment repos: ops", out.getvalue())
+        self.assertEqual(json.loads(self.read("sysmap.json"))["infra_repos"], ["ops"])
+        self.build(infra_repos=["ops"])
+        self.assertIn("- ops/apps/orders.yaml", self.query("orders", "--deploy"))
+        self.build()
+        self.assertIn("not searched", self.query("orders", "--deploy"))
+
+    def test_init_says_what_to_do_when_no_repo_is_found(self) -> None:
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(main(["init", str(self.ws)]), 0)
+        self.assertIn("no Git repository was found", err.getvalue())
+
     def test_map_kept_outside_the_workspace_behind_a_symlink(self) -> None:
         self.repo("api", {"m.sql": "CREATE TABLE stock_items (id int);\n"})
         (self.ws.parent / "deep/er").mkdir(parents=True)

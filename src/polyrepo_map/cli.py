@@ -7,6 +7,7 @@ import datetime as dt
 import importlib.resources
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import List, Optional
 
@@ -40,6 +41,20 @@ SKILL_TARGETS = {
 }
 
 
+def _guess_infra_repos(cfg: SysmapConfig, services: List[dict]) -> List[str]:
+    """Repos whose manifests deploy at least two others, and that serve no API of their own."""
+    found = []
+    for svc in services:
+        reports = extract_infra_deployments(replace(cfg, infra_repos=[svc["rel"]]), services)["repos"]
+        if reports and len(reports[0]["linked_services"]) >= 2:
+            found.append(svc)
+    if found:
+        inspected = [s for s in inspect_services(cfg) if s["rel"] in {f["rel"] for f in found}]
+        served = {h["rel"] for h in extract_http_and_contracts(cfg, inspected)["services"] if h["route_count"]}
+        found = [s for s in found if s["rel"] not in served]
+    return [s["rel"] for s in found]
+
+
 def cmd_init(workspace_root: Path, output_dir: Path, name: Optional[str], language: str) -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     cfg_path = output_dir / "sysmap.json"
@@ -54,6 +69,7 @@ def cmd_init(workspace_root: Path, output_dir: Path, name: Optional[str], langua
         exclude_dirs=[output_dir.name],
     )
     discovered = discover_services(tmp_cfg)
+    infra = _guess_infra_repos(tmp_cfg, discovered)
     skeleton = {
         "name": tmp_cfg.name,
         "language": language,
@@ -70,10 +86,10 @@ def cmd_init(workspace_root: Path, output_dir: Path, name: Optional[str], langua
             {"id": "frontend", "title": "Frontend"},
             {"id": "infra", "title": "Infrastructure"},
         ],
-        "infra_repos": [],
+        "infra_repos": infra,
         "services": {
             s["rel"]: {
-                "group": "services",
+                "group": "infra" if s["rel"] in infra else "services",
                 "role": "(edit description)",
                 "status": "active",
             }
@@ -86,6 +102,18 @@ def cmd_init(workspace_root: Path, output_dir: Path, name: Optional[str], langua
     }
     cfg_path.write_text(json.dumps(skeleton, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"initialized {cfg_path} ({len(discovered)} repositories discovered)")
+    if not discovered:
+        print(
+            f"no Git repository was found up to {tmp_cfg.max_depth} levels below {tmp_cfg.workspace_root}. Pass the folder that "
+            "holds your repos, or list folders without Git under `services` in sysmap.json.",
+            file=sys.stderr,
+        )
+        return 0
+    if infra:
+        print(f"treated as deployment repos: {', '.join(infra)} (change `infra_repos` in sysmap.json if this is wrong)")
+    else:
+        print("no deployment repo was recognized; if you have one, add it to `infra_repos` in sysmap.json")
+    print(f"next: polyrepo-map build {output_dir}")
     return 0
 
 
