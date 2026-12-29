@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Dict, List
@@ -217,6 +218,57 @@ class TestHttpLinks(Workspace):
         self.assertNotIn('|"HTTP"|', topo)
         self.build(auto_detect_http=False)
         self.assertEqual(self.links(), {})
+
+
+class TestUntrustedRepos(Workspace):
+    def test_path_values_from_the_caller_are_not_written(self) -> None:
+        self.repo("api", {"m.py": 'router = APIRouter()\n@router.get("/hooks/deliver/{token}")\ndef a(): ...\n@router.get("/hooks/verify/{token}")\ndef b(): ...\n'})
+        self.repo("w", {"c.py": 'g("/hooks/deliver/s3cr3t")\ng("/hooks/verify/s3cr3t")\n'})
+        self.build()
+        self.assertEqual(self.links(), {"w->api": "path"})
+        md = self.read("index/http-contracts.md")
+        self.assertNotIn("s3cr3t", md)
+        self.assertIn("`/hooks/deliver/{}`", md)
+
+    def test_two_ids_on_one_route_are_one_path(self) -> None:
+        self.repo("api", API)
+        self.repo("w", {"c.py": 'g("/v1/devices/1")\ng("/v1/devices/2")\n'})
+        self.build()
+        self.assertEqual(self.links(), {})
+
+    def test_programs_in_git_config_are_not_run(self) -> None:
+        self.repo("w", {"a.txt": "one\n", "b.txt": "one\n"})
+        marks = self.ws.parent
+        script = marks / "fsmonitor.sh"
+        script.write_text(f"#!/bin/sh\ntouch {marks}/ran-fsmonitor\n")
+        hook = self.ws / "w/.git/hooks/post-index-change"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(f"#!/bin/sh\ntouch {marks}/ran-hook\n")
+        for f in (script, hook):
+            f.chmod(0o755)
+        self.write("w/.git/info/attributes", "a.txt filter=evil.one\nb.txt filter=two\n")
+        self.git("w", "config", "filter.evil.one.clean", f"touch {marks}/ran-clean; cat")
+        self.git("w", "config", "filter.two.process", f"touch {marks}/ran-process")
+        self.git("w", "config", "filter.two.required", "true")
+        self.git("w", "config", "core.fsmonitor", str(script))
+        self.write("w/a.txt", "changed\n")
+        self.write("w/b.txt", "changed\n")
+        self.build()
+        self.assertEqual([p.name for p in marks.glob("ran-*")], [])
+        self.assertIn("(2 uncommitted)", self.read("index/services.md"))
+
+    def test_hostile_text_does_not_stall_the_patterns(self) -> None:
+        pad = " " * 60
+        self.repo("api", {
+            "k8s/s.yaml": "kind: Service\nmetadata:\n" + f"{pad}x: y\n" * 3000,
+            "docker-compose.yml": "services:\n" + f"{pad}\n" * 3000 + "x",
+            "deploy/e.yaml": "- name: API_URL" + "\n" * 20000 + "x",
+            "q.py": 'Q = """SELECT 1' + " " * 50000 + '"""\n',
+            "c.ts": "const a = `" + "{" * 1900 + "\n",
+        })
+        started = time.monotonic()
+        self.build()
+        self.assertLess(time.monotonic() - started, 10)
 
 
 if __name__ == "__main__":
