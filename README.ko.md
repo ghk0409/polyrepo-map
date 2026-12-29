@@ -5,17 +5,74 @@
 ![Dependencies: Zero](https://img.shields.io/badge/dependencies-zero%20(stdlib)-brightgreen)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-**AI 코딩 에이전트를 위한 Zero-LLM · Zero-Dependency 크로스-레포 시스템 맵 & 계약 색인 생성기**
+**AI 에이전트가 세션마다 모든 레포를 다시 뒤지지 않도록, 레포들이 어떻게 연결되는지 지도로 만들어 줍니다.**
 
 [English README](README.md)
 
-여러 Git 저장소(마이크로서비스, BFF 프론트엔드, 비동기 워커, GitOps 인프라)가 서로 연동되는 환경에서 Claude Code, Codex, Antigravity, Cursor 같은 에이전트를 쓰면 매 세션마다 타 레포를 다시 뒤지느라 토큰과 시간이 낭비됩니다. 특히 HTTP 프록시, 공유 DB 테이블, Outbox/Kafka 이벤트, GitOps 배포 같은 **런타임·데이터 경계**는 일반 AST 그래프 도구로는 잘 이어지지 않습니다.
+서비스가 여러 레포로 나뉘어 있으면, AI 에이전트는 "이 API를 누가 호출하지?", "이 테이블에 누가 쓰지?"를 알아내려고 모든 레포를 검색합니다. 다음 세션에서는 그 일을 처음부터 다시 합니다. `polyrepo-map`은 내 컴퓨터에 받아 둔 레포들을 몇 초 만에 한 번 훑고, 그 답을 사람과 에이전트가 모두 읽을 수 있는 Markdown 파일로 남깁니다.
 
-`polyrepo-map`은 Python 3.11+ 표준 라이브러리만으로 로컬 워크스페이스를 수 초 만에 정적 스캔해 **2-Tier Markdown 지도**를 생성합니다.
+- 어느 레포가 어느 레포를 HTTP로 호출하는지
+- 어느 레포들이 같은 DB 테이블을 쓰는지
+- 이벤트를 누가 보내고 누가 받는지
+- 각 서비스를 어떤 매니페스트가 배포하는지
 
-1. **`SYSTEM_MAP.md`** (~60–100줄) — 자동 생성 Mermaid 토폴로지 + 작업별 Quick Router + Active 서비스 요약표
-2. **`index/*.md`** — 필요할 때만 `rg`로 조회하는 세부 계약 색인 (`services.md`, `http-contracts.md`, `db-tables.md`, `event-contracts.md`, `infra-deployments.md`, `packages.md`)
-3. **`flows/*.md`** — 세션 중 파악한 크로스-레포 흐름을 15~35줄로 증류해 다음 세션의 재탐색 제거
+에이전트는 `polyrepo-map query`로 필요한 부분만 꺼내 씁니다. 답에는 근거가 된 파일과 지도가 확인하지 못한 곳이 함께 나옵니다.
+
+모두 내 컴퓨터에서 실행되고, LLM을 호출하지 않으며, Python 3.11 이상만 있으면 됩니다. 여러 서비스 레포를 오가며 AI 에이전트로 작업할 때 가장 유용합니다. 모노레포이거나 레포가 2~3개라면 일반 검색으로도 대체로 충분합니다.
+
+---
+
+## 빠른 시작
+
+Python 3.11 이상과 [uv](https://docs.astral.sh/uv/)가 필요합니다. 아직 PyPI에 없어서 GitHub에서 설치합니다.
+
+```bash
+uv tool install git+https://github.com/ghk0409/polyrepo-map
+# 또는: pip install git+https://github.com/ghk0409/polyrepo-map
+```
+
+레포들이 모여 있는 폴더를 지정합니다.
+
+```bash
+polyrepo-map init /path/to/workspace --lang ko       # Git 레포를 찾아 _system-map/sysmap.json 작성
+polyrepo-map build /path/to/workspace/_system-map    # 레포를 훑어 지도 생성
+```
+
+에이전트에게 사용법을 알려 줍니다.
+
+```bash
+polyrepo-map install-skill --target claude           # agents(기본값) | claude | codex | cursor | all
+```
+
+[`SKILL.md`](skills/polyrepo-map/SKILL.md)가 설치됩니다. `polyrepo-map query`부터 실행하고 언제 검색을 멈출지 에이전트에게 알려 주는 파일입니다. 서비스 레포는 수정하지 않습니다.
+
+### 필요한 것만 물어보기
+
+```bash
+polyrepo-map query orders-nestjs             # 호출하는 곳, 호출 대상, 공유 테이블, 이벤트, 배포 파일
+polyrepo-map query orders-nestjs --callers   # 한 부분만
+polyrepo-map query commerce_orders           # 테이블을 선언·쓰기·읽기 하는 파일과 줄
+polyrepo-map query order.created             # 토픽·이벤트를 보내고 받는 곳
+```
+
+워크스페이스 안이면 어느 폴더에서든 됩니다. 밖에서는 `--map /path/to/workspace`를 붙이세요. 체크아웃이 이미 받아 둔 커밋보다 뒤처져 있으면 새 커밋도 함께 검색합니다.
+
+### 예제로 먼저 써 보기
+
+```bash
+git clone https://github.com/ghk0409/polyrepo-map
+cd polyrepo-map/examples/acme-commerce
+polyrepo-map build _system-map
+polyrepo-map query orders-nestjs
+```
+
+### 만들어지는 파일
+
+| 파일 | 내용 |
+|---|---|
+| `SYSTEM_MAP.md` | 한 장짜리 전체 그림: 연결도, 서비스 목록, 작업별로 볼 곳 |
+| `index/*.md` | HTTP 호출, DB 테이블, 이벤트, 배포, 패키지, 확인하지 못한 곳의 전체 표 |
+| `flows/*.md` | 여러 레포를 거치는 흐름을 짧게 적는 메모. 사람이나 에이전트가 쓰며, 다시 빌드해도 바뀌지 않음 |
 
 ---
 
@@ -51,34 +108,6 @@ flowchart LR
 - 전체 샘플: [`examples/acme-commerce/_system-map/SYSTEM_MAP.md`](examples/acme-commerce/_system-map/SYSTEM_MAP.md)
 
 ---
-
-## 빠른 시작
-
-```bash
-# uvx로 설치 없이 바로 실행 (PyPI 등록 후):
-uvx polyrepo-map init /path/to/workspace --lang ko
-uvx polyrepo-map build /path/to/workspace/_system-map/sysmap.json
-
-# 또는 GitHub에서 바로 실행:
-uvx --from git+https://github.com/ghk0409/polyrepo-map polyrepo-map init /path/to/workspace --lang ko
-uvx --from git+https://github.com/ghk0409/polyrepo-map polyrepo-map build /path/to/workspace/_system-map/sysmap.json
-
-# AI 에이전트용 SKILL.md 설치 (agents | claude | codex | cursor | all):
-uvx --from git+https://github.com/ghk0409/polyrepo-map polyrepo-map install-skill --target all
-```
-
-### 필요한 것만 물어보기
-
-지도를 만든 뒤에는 색인 파일을 읽지 않고 필요한 부분만 꺼낼 수 있습니다.
-
-```bash
-polyrepo-map query orders-nestjs             # 호출하는 곳, 호출 대상, 공유 테이블, 이벤트, 배포 파일
-polyrepo-map query orders-nestjs --callers   # 한 부분만
-polyrepo-map query commerce_orders           # 테이블을 선언·쓰기·읽기 하는 파일과 줄
-polyrepo-map query order.created             # 토픽·이벤트를 발행하고 받는 곳
-```
-
-워크스페이스 안이면 어느 폴더에서든 됩니다. 밖에서는 `--map /path/to/workspace`를 붙이세요. 답에는 지도가 확인하지 못한 곳도 함께 나오므로, 에이전트가 모든 레포를 다시 검색하지 않고 그곳만 확인하면 됩니다. 체크아웃이 이미 받아 둔 커밋보다 뒤처져 있으면 새 커밋도 함께 검색합니다.
 
 ## 연결을 찾는 근거와 한계
 
