@@ -15,6 +15,7 @@ from typing import Dict, List
 from unittest import mock
 
 from polyrepo_map.cli import main
+from polyrepo_map.query import DATA_FILE, find_data
 
 GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
 
@@ -305,6 +306,41 @@ class TestQuery(Workspace):
         out = self.query("api")
         self.assertEqual(re.findall(r"- w at origin/main: (.+)", out), ["conf.yaml:1"])
         self.assertNotIn("hunter2", out)
+
+    def test_a_scanned_repo_cannot_supply_the_map(self) -> None:
+        self.repo("api", {"m.sql": "CREATE TABLE stock_items (id int);\n", "sub/a.py": "x = 1\n"})
+        self.build()
+        real = self.ws / "_system-map" / DATA_FILE
+        planted = self.ws / "api/_system-map" / DATA_FILE
+        planted.parent.mkdir()
+        planted.write_bytes(real.read_bytes())
+        # The workspace map wins from anywhere inside a repo it scanned
+        for start in ("api", "api/sub", "."):
+            self.assertEqual(find_data((self.ws / start).resolve()), real.resolve())
+        built = real.read_text("utf-8")
+        real.write_text(json.dumps({**json.loads(built), "version": 0}), "utf-8")
+        self.assertEqual(find_data((self.ws / "api").resolve()), real.resolve())
+        real.write_text(built, "utf-8")
+        # With no workspace map, a map may only describe the directory it sits in
+        data = json.loads(real.read_text("utf-8"))
+        real.unlink()
+        planted.write_text(json.dumps({**data, "workspace_root": "../.."}), "utf-8")
+        self.assertIsNone(find_data((self.ws / "api").resolve()))
+        planted.write_text(json.dumps({**data, "workspace_root": ".."}), "utf-8")
+        self.assertEqual(find_data((self.ws / "api").resolve()), planted.resolve())
+
+    def test_map_paths_must_stay_in_the_workspace(self) -> None:
+        self.repo("api", {"m.sql": "CREATE TABLE stock_items (id int);\n"})
+        self.build()
+        path = self.ws / "_system-map" / DATA_FILE
+        good = json.loads(path.read_text("utf-8"))
+        for bad in ("/etc/hosts", "../../secret.sql"):
+            data = json.loads(json.dumps(good))
+            data["tables"]["stock_items"]["ddl"] = {"api": [bad]}
+            path.write_text(json.dumps(data), "utf-8")
+            self.assertIn("unreadable", self.query("stock_items", code=2))
+        path.write_text("{", "utf-8")
+        self.assertIn("unreadable", self.query("stock_items", code=2))
 
     def test_map_kept_outside_the_workspace_behind_a_symlink(self) -> None:
         self.repo("api", {"m.sql": "CREATE TABLE stock_items (id int);\n"})

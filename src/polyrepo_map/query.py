@@ -68,14 +68,45 @@ def write_data(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 
 
+def _load(path: Path) -> Optional[dict]:
+    """Read a data file, or return None if it is damaged or names a path outside its workspace."""
+    try:
+        data = json.loads(path.read_text("utf-8"))
+        if data["version"] != DATA_VERSION:
+            return data
+        root = (path.parent / data["workspace_root"]).resolve()
+        paths = [*data["repos"], *(s["repo"] for s in data["blind"]["stale"])]
+        for ops in data["tables"].values():
+            for by_repo in ops.values():
+                paths += [*by_repo, *(f for files in by_repo.values() for f in files)]
+        if any(Path(p).is_absolute() or ".." in Path(p).parts for p in paths):
+            return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    data["workspace_root"] = str(root)
+    return data
+
+
 def find_data(start: Path) -> Optional[Path]:
-    """Look in `start`, then in the `_system-map/` of it and each parent, so it works from inside any repo."""
+    """Look in `start`, then in the `_system-map/` of it and each parent, so it works from inside any repo.
+
+    A scanned repo can hold a `_system-map/` of its own, and must not replace the workspace's map with it. So the
+    outermost map wins over one inside a repo it scanned, and a map found this way only describes its own directory.
+    """
     if (start / DATA_FILE).is_file():
         return start / DATA_FILE
-    for d in (start, *start.parents):
-        if (d / "_system-map" / DATA_FILE).is_file():
-            return d / "_system-map" / DATA_FILE
-    return None
+    found, scanned = None, []
+    for d in (*reversed(start.parents), start):
+        path = d / "_system-map" / DATA_FILE
+        if not path.is_file() or any(d.is_relative_to(r) for r in scanned):
+            continue
+        data = _load(path)
+        if data is None or data["version"] != DATA_VERSION:
+            return path  # run_query says to rebuild it; a map further in must not quietly take over
+        root = Path(data["workspace_root"])
+        if root.is_relative_to(d):
+            found, scanned = path, [*scanned, *((root / rel).resolve() for rel in data["repos"])]
+    return found
 
 
 def _newer_refs(data: dict, pattern: str, skip: Sequence[str] = (), known: Optional[Dict[str, Set[str]]] = None) -> List[str]:
@@ -198,8 +229,11 @@ def _repo(data: dict, rel: str, sections: Sequence[str]) -> List[str]:
 
 def _locate(root: Path, rel: str, file: str, word: re.Pattern) -> str:
     """Line numbers are looked up now, so they match the files as they are."""
+    path = root / rel / file
+    if not path.is_file():  # a named pipe would block
+        return f"{file} (gone since the build)"
     try:
-        with (root / rel / file).open(encoding="utf-8", errors="ignore") as fh:
+        with path.open(encoding="utf-8", errors="ignore") as fh:
             hits = [str(n) for n, line in enumerate(fh, 1) if word.search(line)][:3]
     except OSError:
         return f"{file} (gone since the build)"
@@ -243,10 +277,11 @@ def _changed_since_build(data: dict) -> List[str]:
 
 
 def run_query(data_path: Path, term: str, sections: Sequence[str]) -> tuple[int, str]:
-    data = json.loads(data_path.read_text("utf-8"))
-    if data.get("version") != DATA_VERSION:
+    data = _load(data_path)
+    if data is None:
+        return 2, f"{data_path} is unreadable; run `polyrepo-map build` again"
+    if data["version"] != DATA_VERSION:
         return 2, "the map was built by another version; run `polyrepo-map build` again"
-    data["workspace_root"] = str((data_path.parent / data["workspace_root"]).resolve())
     low = term.lower().strip("/")
     repos = [r for r, i in data["repos"].items() if low in (r.lower(), i["name"].lower(), *(a.lower() for a in i["aliases"]))]
     tables = [t for t in data["tables"] if low in (t.lower(), t.lower().split(".")[-1]) or low.split(".")[-1] == t.lower()]
