@@ -321,6 +321,12 @@ class TestQuery(Workspace):
         real.write_text(json.dumps({**json.loads(built), "version": 0}), "utf-8")
         self.assertEqual(find_data((self.ws / "api").resolve()), real.resolve())
         real.write_text(built, "utf-8")
+        # So it does inside a repo the map does not know: cloned after the build, or excluded
+        late = self.ws / "late/_system-map" / DATA_FILE
+        late.parent.mkdir(parents=True)
+        late.write_text(json.dumps({**json.loads(built), "workspace_root": ".."}), "utf-8")
+        self.assertEqual(find_data((self.ws / "late").resolve()), real.resolve())
+        self.assertEqual(find_data(late.parent.resolve()), late.resolve())  # asked for by name with --map
         # With no workspace map, a map may only describe the directory it sits in
         data = json.loads(real.read_text("utf-8"))
         real.unlink()
